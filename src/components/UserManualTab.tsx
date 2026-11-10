@@ -897,7 +897,7 @@ const SessionsGuide = ({ onOpenGuide }: { onOpenGuide: (guide: GuideId) => void 
             <>
               Location <span className="font-normal">(chips)</span>
             </>,
-            "Quick filter by location group (Data, Free + GSM (Voice)). Also filters the data sessions.",
+            "Quick filter by location group (Data, Voice). Voice is selected by default when the page opens. Also filters the data sessions.",
           ],
           [
             "File Group (±5min)",
@@ -910,12 +910,10 @@ const SessionsGuide = ({ onOpenGuide }: { onOpenGuide: (guide: GuideId) => void 
         ]}
       />
       <Callout>
-        <strong>Device names (Location):</strong> the Location chips group the devices by the words in their name (upper or lower
-        case does not matter). A <strong>voice</strong> device must contain the word <strong>free</strong>, <strong>gsm</strong> or{" "}
-        <strong>voice</strong> (for example <em>Cosmote Free A</em>, <em>Vodafone GSM A</em>, <em>Nova Voice A</em>) and is shown
-        under <strong>Free + GSM (Voice)</strong>. A <strong>data</strong> device must contain the word <strong>data</strong> (for
-        example <em>Nova Data A</em>) and is shown under <strong>Data</strong>. A location without one of these words appears only
-        under <strong>All</strong>.
+        <strong>Device names (Location):</strong> the <strong>Voice</strong> chip selects every device that has calls in the All
+        Calls list (the name does not matter). A <strong>data</strong> device must contain the word <strong>data</strong> (for
+        example <em>Nova Data A</em>, upper or lower case does not matter) and is shown under <strong>Data</strong>. The Voice
+        chip is selected by default; click <strong>All</strong> to see every device, including the data sessions.
       </Callout>
 
       <Sub id="ses-2-2">2.2 All Calls (voice)</Sub>

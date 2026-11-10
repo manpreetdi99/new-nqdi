@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef, useCallback, Fragment } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, Fragment } from "react";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useQueries } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Activity, BarChart3, Phone, Database, MapPin, ArrowLeft, ChevronRight, ChevronLeft, SlidersHorizontal, X, Wifi, ArrowUp, History, Search, BookOpen, Users, LogOut } from "lucide-react";
@@ -249,6 +250,22 @@ const formatCallStartTime = (dateStr: string | null | undefined): string => {
   return `${h}:${m}:${s} ${day}/${month}/${year}`;
 };
 // μετατροπη του ονόματος του αρχείου σε ημερομηνία και ώρα για να βγαζει την γραμμη end of file οταν αλλάζει το αρχείο
+type AllCallsListItem =
+  | { kind: "eof"; key: string }
+  | { kind: "row"; row: AllCallsRow; rowId: string };
+
+const ALL_CALLS_DESKTOP_QUERY = "(min-width: 640px)";
+const LOCATIONS_KEY_SEPARATOR = "";
+
+/** Τα μοναδικά, ταξινομημένα locations ενός συνόλου rows (π.χ. οι συσκευές με κλήσεις). */
+const distinctLocations = (rows: ReadonlyArray<{ Location?: string | null }>): string[] => {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.Location) seen.add(row.Location);
+  }
+  return Array.from(seen).sort((x, y) => x.localeCompare(y));
+};
+
 const getFileDateTime = (filename: string | null | undefined): string | null => {
   if (!filename) return null;
   // Extracts the prefix matching YYYY-MM-DD-HH-mm-ss
@@ -396,30 +413,17 @@ const Index = () => {
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [listFiltersCollapsed, setListFiltersCollapsed] = useState(false);
   const [locationTableFilter, setLocationTableFilter] = useState<string[]>([]);
+  // Το «Voice» είναι το προεπιλεγμένο location φίλτρο στην εκκίνηση (όχι το «All»).
+  // Εφαρμόζεται μία φορά ανά (database + collections) και μόνο αν ο χρήστης δεν έχει
+  // πειράξει το φίλτρο — βλ. effect μετά το locationGroups.
+  const locationFilterTouchedRef = useRef(false);
+  const voiceDefaultKeyRef = useRef<string | null>(null);
   const [selectedFileGroupIds, setSelectedFileGroupIds] = useState<string[]>([]);
   /** Free-text search πάνω στο "All Calls" table — φιλτράρει σε Location/SessionId/
    * Technology/Call Mode/Call Type/Call Dir/Status/Comment/CollectionName (βλ.
    * filteredAllCallsRows). Ανεξάρτητο από τα υπόλοιπα structured filters (status/valid/
    * location/file group) — combine με AND, ίδιο idiom με τα υπόλοιπα φίλτρα εκεί. */
   const [allCallsSearch, setAllCallsSearch] = useState("");
-
-  useEffect(() => {
-    if (activeTab === "calls" && callsSubTab === "list" && lastClickedRowId) {
-      setTimeout(() => {
-        // Το ίδιο id υπάρχει 2 φορές στο DOM ταυτόχρονα (mobile card list "sm:hidden" +
-        // desktop table "hidden sm:block" — CSS κρύβει το ένα ανάλογα με το breakpoint,
-        // δεν το αφαιρεί). getElementById γυρνάει πάντα το πρώτο match στο DOM (το mobile),
-        // που σε desktop viewport είναι display:none → scrollIntoView πάνω του δεν κάνει
-        // τίποτα, οπότε το "Πίσω" έδειχνε πάντα την αρχή της λίστας αντί για τη γραμμή.
-        // Διαλέγουμε εδώ ρητά το αντίγραφο που είναι πραγματικά ορατό/laid out.
-        const matches = document.querySelectorAll(`[id="${CSS.escape(lastClickedRowId)}"]`);
-        const el = Array.from(matches).find((node) => (node as HTMLElement).offsetParent !== null) as HTMLElement | undefined;
-        if (el) {
-          el.scrollIntoView({ behavior: "auto", block: "center" });
-        }
-      }, 100);
-    }
-  }, [activeTab, callsSubTab, lastClickedRowId]);
 
   const toggleCollection = (collectionName: string) => {
     setSelectedCallsCollections((prev) =>
@@ -486,12 +490,19 @@ const Index = () => {
   };
 
   const toggleLocationTableFilter = (loc: string) => {
+    locationFilterTouchedRef.current = true;
     setLocationTableFilter((prev) =>
       prev.includes(loc) ? prev.filter((l) => l !== loc) : [...prev, loc],
     );
   };
 
+  const showAllLocations = () => {
+    locationFilterTouchedRef.current = true;
+    setLocationTableFilter([]);
+  };
+
   const toggleLocationGroup = (groupLocs: string[]) => {
+    locationFilterTouchedRef.current = true;
     const allActive = groupLocs.every((l) => locationTableFilter.includes(l));
     if (allActive) {
       setLocationTableFilter((prev) => prev.filter((l) => !groupLocs.includes(l)));
@@ -513,6 +524,8 @@ const Index = () => {
     setSessionValidFilter("all");
     setStatusFilters([]);
     setLocationTableFilter([]);
+    locationFilterTouchedRef.current = false;
+    voiceDefaultKeyRef.current = null;
     setSelectedFileGroupIds([]);
   };
 
@@ -523,6 +536,8 @@ const Index = () => {
     setSessionValidFilter("all");
     setStatusFilters([]);
     setLocationTableFilter([]);
+    locationFilterTouchedRef.current = false;
+    voiceDefaultKeyRef.current = null;
     setSelectedFileGroupIds([]);
     setLocations([]);
     setAllCallsRows([]);
@@ -635,7 +650,18 @@ const Index = () => {
     loadLocations();
   }, [selectedDatabase, selectedCallsCollections]);
 
+  // Τα locations που στέλνονται στο API. Σαν string key ώστε το effect να ξανατρέχει ΜΟΝΟ όταν
+  // αλλάζει πραγματικά η λίστα — όχι κάθε φορά που φτάνει το /api/locations (προηγουμένως το
+  // `locations` στα deps έδινε διπλό /api/calls + /api/data_calls και διπλασίαζε το φορτίο στο backend).
+  const effectiveLocationsKey =
+    selectedLocations.length === 0 || selectedLocations.length === locations.length
+      ? ""
+      : selectedLocations.join(LOCATIONS_KEY_SEPARATOR);
+
   useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
     const loadAll = async () => {
       if (!selectedDatabase || selectedCallsCollections.length === 0) {
         setAllCallsRows([]);
@@ -645,23 +671,33 @@ const Index = () => {
         return;
       }
 
-      const effectiveLocations =
-        selectedLocations.length === 0 || selectedLocations.length === locations.length
-          ? []
-          : selectedLocations;
+      const effectiveLocations = effectiveLocationsKey ? effectiveLocationsKey.split(LOCATIONS_KEY_SEPARATOR) : [];
 
       setCallsLoading(true);
       setDataCallsLoading(true);
 
       const [voiceResult, dataResult] = await Promise.allSettled([
-        fetchAllCalls(selectedDatabase, selectedCallsCollections, effectiveLocations),
-        fetchDataCalls(selectedDatabase, selectedCallsCollections, effectiveLocations),
+        fetchAllCalls(selectedDatabase, selectedCallsCollections, effectiveLocations, { signal: controller.signal }),
+        fetchDataCalls(selectedDatabase, selectedCallsCollections, effectiveLocations, { signal: controller.signal }),
       ]);
+
+      // Νεότερο run (άλλα φίλτρα / unmount) έχει αναλάβει: δεν γράφουμε παλιά αποτελέσματα.
+      if (cancelled) return;
 
       if (voiceResult.status === "fulfilled") {
         const records = mapAllCallsRows(voiceResult.value);
         setAllCallsRows(voiceResult.value);
         setCallRecords(records);
+        // Προεπιλογή «Voice»: μπαίνει στο ΙΔΙΟ batch με τα rows, ώστε να μην αποδοθεί ποτέ
+        // (ούτε για ένα frame) η πλήρης data λίστα πριν εφαρμοστεί το φίλτρο.
+        const defaultKey = `${selectedDatabase}|${selectedCallsCollections.join(",")}`;
+        if (!locationFilterTouchedRef.current && voiceDefaultKeyRef.current !== defaultKey) {
+          const voiceLocs = distinctLocations(voiceResult.value);
+          if (voiceLocs.length > 0) {
+            voiceDefaultKeyRef.current = defaultKey;
+            setLocationTableFilter(voiceLocs);
+          }
+        }
         // Το selectedCall προκύπτει derived από τα callRecords (βλ. useMemo πάνω), οπότε δεν
         // χρειάζεται συγχρονισμός εδώ: όσο η κλήση υπάρχει στα νέα αποτελέσματα το Call Detail
         // μένει ανοιχτό — αν την έκοψαν τα φίλτρα, γίνεται από μόνο του null.
@@ -686,7 +722,12 @@ const Index = () => {
     };
 
     loadAll();
-  }, [selectedDatabase, selectedCallsCollections, selectedLocations, locations]);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedDatabase, selectedCallsCollections, effectiveLocationsKey]);
 
   // Summary tab: δικό του database/collections (summaryDatabase/summaryCollections, καθόλου σχέση με
   // selectedDatabase/selectedCallsCollections) και ΠΑΝΤΑ effectiveLocations = [] (όλα τα locations).
@@ -1026,7 +1067,7 @@ const Index = () => {
         if (!hasMatchingStatus) return false;
       }
 
-      // Filter by location chips (Data / Free + GSM (Voice)) — ίδιο φίλτρο με τη data λίστα.
+      // Filter by location chips (Data / Voice) — ίδιο φίλτρο με τη data λίστα.
       if (locationTableFilter.length > 0 && !locationTableFilter.includes(row.Location ?? "")) return false;
 
       // Filter by file group (time-clustered run)
@@ -1054,6 +1095,77 @@ const Index = () => {
       return true;
     });
   }, [allCallsRows, sessionValidFilter, statusFilters, locationTableFilter, selectedFileGroupSessionIds, allCallsSearchQuery]);
+
+  // ── Virtualization του "All Calls": στο DOM μπαίνουν μόνο οι ορατές γραμμές. ──
+  // Τα items περιλαμβάνουν και τις γραμμές "End of File" ως ξεχωριστά στοιχεία.
+  const allCallsItems = useMemo<AllCallsListItem[]>(() => {
+    const showEndOfFile = statusFilters.length === 0 && sessionValidFilter !== "0";
+    const items: AllCallsListItem[] = [];
+    let prevFileTime: string | null = null;
+    filteredAllCallsRows.forEach((row, idx) => {
+      const currentFileTime = getFileDateTime(row.ASideFileName);
+      if (showEndOfFile && idx > 0 && prevFileTime !== null && currentFileTime !== null && prevFileTime !== currentFileTime) {
+        items.push({ kind: "eof", key: `eof-${row.SessionId}-${idx}` });
+      }
+      items.push({ kind: "row", row, rowId: `call-row-${row.SessionId}-${idx}` });
+      prevFileTime = currentFileTime;
+    });
+    return items;
+  }, [filteredAllCallsRows, statusFilters, sessionValidFilter]);
+
+  const [isDesktopList, setIsDesktopList] = useState(
+    () => typeof window === "undefined" || window.matchMedia(ALL_CALLS_DESKTOP_QUERY).matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(ALL_CALLS_DESKTOP_QUERY);
+    const onChange = () => setIsDesktopList(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const allCallsListRef = useRef<HTMLDivElement>(null);
+  const [allCallsScrollMargin, setAllCallsScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = allCallsListRef.current;
+      if (el) setAllCallsScrollMargin(el.getBoundingClientRect().top + window.scrollY);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [activeTab, callsSubTab, isDesktopList, callsLoading, filteredAllCallsRows.length]);
+
+  const allCallsVirtualizer = useWindowVirtualizer({
+    count: allCallsItems.length,
+    estimateSize: (index) => {
+      const isEof = allCallsItems[index]?.kind === "eof";
+      if (isDesktopList) return isEof ? 82 : 37;
+      return isEof ? 56 : 190;
+    },
+    overscan: 15,
+    scrollMargin: allCallsScrollMargin,
+  });
+  const allCallsVirtualItems = allCallsVirtualizer.getVirtualItems();
+  const allCallsPaddingTop = allCallsVirtualItems.length > 0
+    ? Math.max(0, allCallsVirtualItems[0].start - allCallsScrollMargin)
+    : 0;
+  const allCallsPaddingBottom = allCallsVirtualItems.length > 0
+    ? Math.max(0, allCallsVirtualizer.getTotalSize() - (allCallsVirtualItems[allCallsVirtualItems.length - 1].end - allCallsScrollMargin))
+    : 0;
+
+  // Επιστροφή από Call Detail: η γραμμή μπορεί να μην είναι στο DOM (virtualized),
+  // οπότε πρώτα κάνουμε scrollToIndex και μετά το ακριβές scrollIntoView.
+  useEffect(() => {
+    if (activeTab !== "calls" || callsSubTab !== "list" || !lastClickedRowId) return;
+    const index = allCallsItems.findIndex((item) => item.kind === "row" && item.rowId === lastClickedRowId);
+    if (index >= 0) allCallsVirtualizer.scrollToIndex(index, { align: "center" });
+    const timer = setTimeout(() => {
+      const el = document.getElementById(lastClickedRowId);
+      if (el) el.scrollIntoView({ behavior: "auto", block: "center" });
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, callsSubTab, lastClickedRowId]);
 
   const filteredCallRecords = useMemo(() => {
     if (sessionValidFilter === "all" && statusFilters.length === 0 && locationTableFilter.length === 0 && selectedFileGroupIds.length === 0) return callRecords;
@@ -1205,16 +1317,17 @@ const Index = () => {
     return seen.size;
   }, [filteredGroupedDataSessions]);
 
+  // Voice = οι συσκευές που έχουν κλήσεις στο /api/calls (τα rows του All Calls) —
+  // όχι ταίριασμα ονόματος free/gsm. Έτσι «γεμίζει» όποιο κινητό γεμίζει το query.
+  const voiceLocations = useMemo(() => distinctLocations(allCallsRows), [allCallsRows]);
+
   const locationGroups = useMemo(() => {
-    const lower = (s: string) => s.toLowerCase();
-    const dataLocs = locations.filter((l) => lower(l).includes("data"));
-    // Voice συσκευές: η location περιέχει "free", "gsm" ή "voice" (ίδιο κανόνα με resolveMode στο attachmentC).
-    const freeGsmLocs = locations.filter((l) => /free|gsm|voice/.test(lower(l)));
+    const dataLocs = locations.filter((l) => l.toLowerCase().includes("data"));
     const groups: { group: string; locs: string[] }[] = [];
     if (dataLocs.length > 0) groups.push({ group: "Data", locs: dataLocs });
-    if (freeGsmLocs.length > 0) groups.push({ group: "Free + GSM (Voice)", locs: freeGsmLocs });
+    if (voiceLocations.length > 0) groups.push({ group: "Voice", locs: voiceLocations });
     return groups;
-  }, [locations]);
+  }, [locations, voiceLocations]);
 
   const selectedDataSessionTests = useMemo(() => {
     if (!selectedDataSessionId) return [];
@@ -1358,7 +1471,7 @@ const Index = () => {
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setLocationTableFilter([])}
+                      onClick={showAllLocations}
                       className={`text-[10px] px-2 py-1 rounded border ${locationTableFilter.length === 0 ? "bg-primary text-primary-foreground border-primary" : "border-border bg-muted hover:bg-muted/70"}`}
                     >
                       All
@@ -1876,7 +1989,7 @@ const Index = () => {
                         <div className="flex flex-wrap gap-1">
                           <button
                             type="button"
-                            onClick={() => setLocationTableFilter([])}
+                            onClick={showAllLocations}
                             className={`text-[10px] px-2 py-0.5 rounded border ${locationTableFilter.length === 0 ? "bg-primary text-primary-foreground border-primary" : "border-border bg-muted hover:bg-muted/70"}`}
                           >
                             All
@@ -2084,200 +2197,220 @@ const Index = () => {
                   </div>
                 </div>
 
-                <div className="sm:hidden">
-                  {!callsLoading && filteredAllCallsRows.length === 0 && (
-                    <p className="px-4 py-8 text-center text-xs text-muted-foreground">
-                      {allCallsRows.length === 0
-                        ? "Select a collection to load calls."
-                        : allCallsSearch
-                          ? "No rows match your search."
-                          : "No rows match the selected filters."}
-                    </p>
+                <div ref={allCallsListRef}>
+                  {!isDesktopList && (
+                    <div>
+                      {!callsLoading && filteredAllCallsRows.length === 0 && (
+                        <p className="px-4 py-8 text-center text-xs text-muted-foreground">
+                          {allCallsRows.length === 0
+                            ? "Select a collection to load calls."
+                            : allCallsSearch
+                              ? "No rows match your search."
+                              : "No rows match the selected filters."}
+                        </p>
+                      )}
+
+                      <div style={{ height: allCallsVirtualizer.getTotalSize(), position: "relative" }}>
+                        {allCallsVirtualizer.getVirtualItems().map((virtualItem) => {
+                          const item = allCallsItems[virtualItem.index];
+                          if (!item) return null;
+                          const positionStyle = {
+                            position: "absolute" as const,
+                            top: 0,
+                            left: 0,
+                            width: "100%",
+                            transform: `translateY(${virtualItem.start - allCallsScrollMargin}px)`,
+                          };
+
+                          if (item.kind === "eof") {
+                            return (
+                              <div
+                                key={item.key}
+                                data-index={virtualItem.index}
+                                ref={allCallsVirtualizer.measureElement}
+                                style={positionStyle}
+                                className="border-y border-border bg-muted/50 px-3 py-4 text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-red-400"
+                              >
+                                End of File
+                              </div>
+                            );
+                          }
+
+                          const { row, rowId } = item;
+                          const statusStyle = getAllCallsStatusStyle(row);
+                          const openRow = () => {
+                            setLastClickedRowId(rowId);
+                            const record = callRecords.find((call) => call.callId === row.SessionId);
+                            if (record) openCallDetail(record);
+                          };
+
+                          return (
+                            <button
+                              key={rowId}
+                              id={rowId}
+                              data-index={virtualItem.index}
+                              ref={allCallsVirtualizer.measureElement}
+                              style={positionStyle}
+                              type="button"
+                              onClick={openRow}
+                              className={`block border-b border-border/60 p-3 text-left transition-colors active:brightness-110 ${getAllCallsRowClass(row)}`}
+                              aria-label={`Open call ${row.SessionId}`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="truncate text-sm font-semibold text-foreground">{row.Location ?? "Unknown location"}</span>
+                                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${statusStyle.className}`}>
+                                      {statusStyle.label}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground">Session {row.SessionId}</p>
+                                </div>
+                                <ChevronRight className={`mt-1 h-4 w-4 shrink-0 ${lastClickedRowId === rowId ? "text-primary" : "text-muted-foreground"}`} />
+                              </div>
+
+                              <div className="mt-3 grid grid-cols-3 gap-1.5">
+                                <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
+                                  <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Setup</p>
+                                  <p className="mt-0.5 truncate font-mono text-xs text-foreground">{row.setupTime ?? "N/A"}</p>
+                                </div>
+                                <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
+                                  <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Duration</p>
+                                  <p className="mt-0.5 truncate font-mono text-xs text-foreground">{row.callDuration ?? "N/A"}</p>
+                                </div>
+                                <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
+                                  <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Avg MOS</p>
+                                  <p className="mt-0.5 truncate font-mono text-xs font-semibold text-foreground">{row.Avg_mos ?? "N/A"}</p>
+                                </div>
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {[row.technology, row.callMode, row.callType, row.callDir].filter(Boolean).map((value, valueIndex) => (
+                                  <span key={`${value}-${valueIndex}`} className="rounded-md border border-border/70 bg-muted/50 px-2 py-1 text-[10px] text-foreground">
+                                    {value}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="mt-3 flex items-end justify-between gap-3 border-t border-border/50 pt-2">
+                                <div className="min-w-0">
+                                  <p className="truncate text-[10px] text-muted-foreground">{row.CollectionName ?? "No collection"}</p>
+                                  {row.comment && <p className="mt-0.5 line-clamp-2 text-[11px] text-foreground/80">{row.comment}</p>}
+                                </div>
+                                <time className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                  {formatCallStartTime(row.callStartTimeStamp)}
+                                </time>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
 
-                  {filteredAllCallsRows.map((row, idx) => {
-                    const currentFileTime = getFileDateTime(row.ASideFileName);
-                    const prevFileTime = idx > 0 ? getFileDateTime(filteredAllCallsRows[idx - 1].ASideFileName) : null;
-                    const showEndOfFile = idx > 0
-                      && statusFilters.length === 0
-                      && sessionValidFilter !== "0"
-                      && prevFileTime !== null
-                      && currentFileTime !== null
-                      && prevFileTime !== currentFileTime;
-                    const rowId = `call-row-${row.SessionId}-${idx}`;
-                    const statusStyle = getAllCallsStatusStyle(row);
-                    const openRow = () => {
-                      setLastClickedRowId(rowId);
-                      const record = callRecords.find((call) => call.callId === row.SessionId);
-                      if (record) openCallDetail(record);
-                    };
-
-                    return (
-                      <Fragment key={`${row.SessionId}-${idx}`}>
-                        {showEndOfFile && (
-                          <div className="border-y border-border bg-muted/50 px-3 py-4 text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-red-400">
-                            End of File
-                          </div>
-                        )}
-                        <button
-                          id={rowId}
-                          type="button"
-                          onClick={openRow}
-                          className={`w-full border-b border-border/60 p-3 text-left transition-colors active:brightness-110 ${getAllCallsRowClass(row)}`}
-                          aria-label={`Open call ${row.SessionId}`}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate text-sm font-semibold text-foreground">{row.Location ?? "Unknown location"}</span>
-                                <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${statusStyle.className}`}>
-                                  {statusStyle.label}
-                                </span>
-                              </div>
-                              <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground">Session {row.SessionId}</p>
-                            </div>
-                            <ChevronRight className={`mt-1 h-4 w-4 shrink-0 ${lastClickedRowId === rowId ? "text-primary" : "text-muted-foreground"}`} />
-                          </div>
-
-                          <div className="mt-3 grid grid-cols-3 gap-1.5">
-                            <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
-                              <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Setup</p>
-                              <p className="mt-0.5 truncate font-mono text-xs text-foreground">{row.setupTime ?? "N/A"}</p>
-                            </div>
-                            <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
-                              <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Duration</p>
-                              <p className="mt-0.5 truncate font-mono text-xs text-foreground">{row.callDuration ?? "N/A"}</p>
-                            </div>
-                            <div className="rounded-lg border border-border/70 bg-background/30 px-2 py-2">
-                              <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Avg MOS</p>
-                              <p className="mt-0.5 truncate font-mono text-xs font-semibold text-foreground">{row.Avg_mos ?? "N/A"}</p>
-                            </div>
-                          </div>
-
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {[row.technology, row.callMode, row.callType, row.callDir].filter(Boolean).map((value, valueIndex) => (
-                              <span key={`${value}-${valueIndex}`} className="rounded-md border border-border/70 bg-muted/50 px-2 py-1 text-[10px] text-foreground">
-                                {value}
-                              </span>
-                            ))}
-                          </div>
-
-                          <div className="mt-3 flex items-end justify-between gap-3 border-t border-border/50 pt-2">
-                            <div className="min-w-0">
-                              <p className="truncate text-[10px] text-muted-foreground">{row.CollectionName ?? "No collection"}</p>
-                              {row.comment && <p className="mt-0.5 line-clamp-2 text-[11px] text-foreground/80">{row.comment}</p>}
-                            </div>
-                            <time className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                              {formatCallStartTime(row.callStartTimeStamp)}
-                            </time>
-                          </div>
-                        </button>
-                      </Fragment>
-                    );
-                  })}
-                </div>
-
-                <div className="hidden overflow-x-auto sm:block">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-border bg-muted/30 text-left text-muted-foreground uppercase tracking-wider">
-                        <th className="px-2 py-2 font-semibold">Location</th>
-                        <th className="px-2 py-2 font-semibold">SessionId</th>
-                        <th className="px-2 py-2 font-semibold">Technology</th>
-                        <th className="px-2 py-2 font-semibold">Call Mode</th>
-                        <th className="px-2 py-2 font-semibold">Call Type</th>
-                        <th className="px-2 py-2 font-semibold">Call Dir</th>
-                        <th className="px-2 py-2 font-semibold">Status</th>
-                        <th className="px-2 py-2 font-semibold">Comment</th>
-                        <th className="px-2 py-2 font-semibold">Setup Time</th>
-                        <th className="px-2 py-2 font-semibold">Avg MOS</th>
-                        <th className="px-2 py-2 font-semibold">Call Start Time</th>
-                        <th className="px-2 py-2 font-semibold">Call Duration</th>
-                        <th className="px-2 py-2 font-semibold">CollectionName</th>
-
-
-                        {/* <th className="px-2 py-2 font-semibold">Latitude</th>
-                        <th className="px-2 py-2 font-semibold">Longitude</th> */}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {!callsLoading && filteredAllCallsRows.length === 0 && (
-                        <tr>
-                          <td colSpan={13} className="px-2 py-6 text-center text-muted-foreground">
-                            {allCallsRows.length === 0
-                              ? "Select a collection to load calls."
-                              : allCallsSearch
-                                ? "No rows match your search."
-                                : "No rows match the selected filters."}
-                          </td>
-                        </tr>
-                      )}
-                      {/* να βγαζει την γραμμη end of file*/}
-                      {filteredAllCallsRows.map((row, idx) => {
-                        const currentFileTime = getFileDateTime(row.ASideFileName);
-                        let showEndOfFile = false;
-
-                        if (idx > 0) {
-                          const prevFileTime = getFileDateTime(filteredAllCallsRows[idx - 1].ASideFileName);
-                          // Show "End of File" if the date/time part of the filename changed and no status filters or invalid session filters are applied
-                          if (statusFilters.length === 0 && sessionValidFilter !== "0" && prevFileTime !== null && currentFileTime !== null && prevFileTime !== currentFileTime) {
-                            showEndOfFile = true;
-                          }
-                        }
-
-                        return (
-                          <Fragment key={`${row.SessionId}-${idx}`}>
-                            {showEndOfFile && (
-                              <tr className="bg-muted/50 border-y border-border">
-                                <td
-                                  colSpan={13}
-                                  className="px-2 py-10 text-center text-xs font-semibold text-red-500 uppercase tracking-widest"
-                                >
-                                  End of File
-                                </td>
-                              </tr>
-                            )}
-                            <tr
-
-                              id={`call-row-${row.SessionId}-${idx}`}
-                              className={`border-b border-border/60 ${getAllCallsRowClass(row)} cursor-pointer transition-colors`}
-                              onClick={() => {
-                                setLastClickedRowId(`call-row-${row.SessionId}-${idx}`);
-                                const record = callRecords.find((c) => c.callId === row.SessionId);
-                                if (record) {
-                                  openCallDetail(record);
-                                }
-                              }}
-                            >
-                              <td className="px-2 py-2 text-foreground">
-                                <div className="flex items-center gap-1">
-                                  {lastClickedRowId === `call-row-${row.SessionId}-${idx}` ? (
-                                    <ChevronRight className="h-4 w-4 text-primary" />
-                                  ) : (
-                                    <div className="w-4 h-4" />
-                                  )}
-                                  <span>{row.Location ?? "N/A"}</span>
-                                </div>
+                  {isDesktopList && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-border bg-muted/30 text-left text-muted-foreground uppercase tracking-wider">
+                            <th className="px-2 py-2 font-semibold">Location</th>
+                            <th className="px-2 py-2 font-semibold">SessionId</th>
+                            <th className="px-2 py-2 font-semibold">Technology</th>
+                            <th className="px-2 py-2 font-semibold">Call Mode</th>
+                            <th className="px-2 py-2 font-semibold">Call Type</th>
+                            <th className="px-2 py-2 font-semibold">Call Dir</th>
+                            <th className="px-2 py-2 font-semibold">Status</th>
+                            <th className="px-2 py-2 font-semibold">Comment</th>
+                            <th className="px-2 py-2 font-semibold">Setup Time</th>
+                            <th className="px-2 py-2 font-semibold">Avg MOS</th>
+                            <th className="px-2 py-2 font-semibold">Call Start Time</th>
+                            <th className="px-2 py-2 font-semibold">Call Duration</th>
+                            <th className="px-2 py-2 font-semibold">CollectionName</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {!callsLoading && filteredAllCallsRows.length === 0 && (
+                            <tr>
+                              <td colSpan={13} className="px-2 py-6 text-center text-muted-foreground">
+                                {allCallsRows.length === 0
+                                  ? "Select a collection to load calls."
+                                  : allCallsSearch
+                                    ? "No rows match your search."
+                                    : "No rows match the selected filters."}
                               </td>
-                              <td className="px-2 py-2 font-mono text-foreground break-words max-w-[120px]">{row.SessionId}</td>
-
-                              <td className="px-2 py-2 text-foreground">{row.technology ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground">{row.callMode ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground">{row.callType ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground">{row.callDir ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground">{row.status ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground">{row.comment ?? "N/A"}</td>
-                              <td className="px-2 py-2 font-mono text-foreground">{row.setupTime ?? "N/A"}</td>
-                              <td className="px-2 py-2 font-mono text-foreground">{row.Avg_mos ?? "N/A"}</td>
-                              <td className="px-2 py-2 font-mono text-foreground break-words max-w-[100px]">{formatCallStartTime(row.callStartTimeStamp)}</td>
-                              <td className="px-2 py-2 font-mono text-foreground foreground break-words max-w-[150px]">{row.callDuration ?? "N/A"}</td>
-                              <td className="px-2 py-2 text-foreground break-words max-w-[150px]">{row.CollectionName ?? "N/A"}</td>
                             </tr>
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                          )}
+                          {allCallsPaddingTop > 0 && (
+                            <tr aria-hidden="true"><td colSpan={13} style={{ height: allCallsPaddingTop, padding: 0 }} /></tr>
+                          )}
+                          {/* Virtualized: μόνο οι ορατές γραμμές (+overscan) υπάρχουν στο DOM. */}
+                          {allCallsVirtualizer.getVirtualItems().map((virtualItem) => {
+                            const item = allCallsItems[virtualItem.index];
+                            if (!item) return null;
+
+                            if (item.kind === "eof") {
+                              return (
+                                <tr
+                                  key={item.key}
+                                  data-index={virtualItem.index}
+                                  ref={allCallsVirtualizer.measureElement}
+                                  className="bg-muted/50 border-y border-border"
+                                >
+                                  <td colSpan={13} className="px-2 py-10 text-center text-xs font-semibold text-red-500 uppercase tracking-widest">
+                                    End of File
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            const { row, rowId } = item;
+                            return (
+                              <tr
+                                key={rowId}
+                                id={rowId}
+                                data-index={virtualItem.index}
+                                ref={allCallsVirtualizer.measureElement}
+                                className={`border-b border-border/60 ${getAllCallsRowClass(row)} cursor-pointer transition-colors`}
+                                onClick={() => {
+                                  setLastClickedRowId(rowId);
+                                  const record = callRecords.find((c) => c.callId === row.SessionId);
+                                  if (record) {
+                                    openCallDetail(record);
+                                  }
+                                }}
+                              >
+                                <td className="px-2 py-2 text-foreground">
+                                  <div className="flex items-center gap-1">
+                                    {lastClickedRowId === rowId ? (
+                                      <ChevronRight className="h-4 w-4 text-primary" />
+                                    ) : (
+                                      <div className="w-4 h-4" />
+                                    )}
+                                    <span>{row.Location ?? "N/A"}</span>
+                                  </div>
+                                </td>
+                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[120px]">{row.SessionId}</td>
+                                <td className="px-2 py-2 text-foreground">{row.technology ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground">{row.callMode ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground">{row.callType ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground">{row.callDir ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground">{row.status ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground">{row.comment ?? "N/A"}</td>
+                                <td className="px-2 py-2 font-mono text-foreground">{row.setupTime ?? "N/A"}</td>
+                                <td className="px-2 py-2 font-mono text-foreground">{row.Avg_mos ?? "N/A"}</td>
+                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[100px]">{formatCallStartTime(row.callStartTimeStamp)}</td>
+                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[150px]">{row.callDuration ?? "N/A"}</td>
+                                <td className="px-2 py-2 text-foreground break-words max-w-[150px]">{row.CollectionName ?? "N/A"}</td>
+                              </tr>
+                            );
+                          })}
+                          {allCallsPaddingBottom > 0 && (
+                            <tr aria-hidden="true"><td colSpan={13} style={{ height: allCallsPaddingBottom, padding: 0 }} /></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2311,6 +2444,47 @@ const Index = () => {
                     </p>
                     </div>
                   </div>
+
+                  {/* ── Queries count ανά location (Pass / Fail / Total) ── */}
+                  {!dataCallsLoading && dataLocationSummary.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="text-[9px] border-collapse leading-none">
+                        <thead>
+                          <tr className="text-muted-foreground uppercase tracking-wider">
+                            <th className="pr-4 py-px font-semibold text-left"></th>
+                            {dataLocationSummary.map((loc) => (
+                              <th key={loc.location} className="px-4 py-px font-semibold text-center text-foreground/70 border-l border-border/40">{loc.location}</th>
+                            ))}
+                            {dataLocationSummary.length > 1 && (
+                              <th className="px-4 py-px font-semibold text-center text-foreground/40 border-l border-border/60">Total</th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {([
+                            { label: "Pass", key: "pass", className: "text-green-400" },
+                            { label: "Fail", key: "fail", className: "text-red-400" },
+                            { label: "Sessions", key: "sessions", className: "text-foreground" },
+                          ] as const).map((metric) => (
+                            <tr key={metric.key} className={metric.key === "sessions" ? "border-t border-border/60" : undefined}>
+                              <td className={`pr-4 py-px font-semibold uppercase tracking-wider ${metric.className}`}>{metric.label}</td>
+                              {dataLocationSummary.map((loc) => (
+                                <td key={loc.location} className={`px-4 py-px font-mono text-center border-l border-border/40 ${metric.className}`}>
+                                  {loc[metric.key] > 0 ? loc[metric.key] : <span className="text-muted-foreground/30">—</span>}
+                                </td>
+                              ))}
+                              {dataLocationSummary.length > 1 && (
+                                <td className={`px-4 py-px font-mono text-center font-semibold border-l border-border/60 ${metric.className}`}>
+                                  {dataLocationSummaryTotals[metric.key] > 0 ? dataLocationSummaryTotals[metric.key] : <span className="text-muted-foreground/30">—</span>}
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 items-center rounded-lg border border-border bg-background/70 p-1 shrink-0 w-full sm:w-auto">
                     <button
                       type="button"

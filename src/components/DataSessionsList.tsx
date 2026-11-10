@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Wifi,
   WifiOff,
@@ -715,10 +715,13 @@ const DataSessionsList = ({
     return sorted;
   }, [views, search, onlyProblems, sortKey, byTime]);
 
+  /** Αποδίδονται όλα τα sessions (χωρίς όριο ανά δόση). */
+  const renderedVisible = visible;
+
   /** Ομαδοποίηση ανά ASideLocation· τα locations με τη σειρά που εμφανίζονται στο SQL. */
   const locationGroups = useMemo<LocationGroup[]>(() => {
     const map = new Map<string, SessionView[]>();
-    for (const v of visible) {
+    for (const v of renderedVisible) {
       const bucket = map.get(v.location);
       if (bucket) bucket.push(v);
       else map.set(v.location, [v]);
@@ -763,7 +766,7 @@ const DataSessionsList = ({
           .sort((a, b) => b.count - a.count),
       };
     });
-  }, [visible, cycleSize, hasPrecomputedCycles]);
+  }, [renderedVisible, cycleSize, hasPrecomputedCycles]);
 
   /**
    * Χρονολογική προβολή. Χωρίς cycle blocks είναι μία ενιαία λίστα γραμμών. Με
@@ -810,14 +813,14 @@ const DataSessionsList = ({
     };
 
     if (!showCycleBlocks) {
-      for (const v of visible) addToDay(openDay(v), v);
+      for (const v of renderedVisible) addToDay(openDay(v), v);
       return groups;
     }
 
     // Ένα block ανά (location, cycle). Η σειρά των blocks είναι η σειρά με την
     // οποία πρωτοεμφανίστηκαν στη (χρονολογικά ταξινομημένη) λίστα.
     const blocks = new Map<string, SessionView[]>();
-    for (const v of visible) {
+    for (const v of renderedVisible) {
       const key = `${v.location}#${v.cycle}`;
       const bucket = blocks.get(key);
       if (bucket) bucket.push(v);
@@ -840,7 +843,7 @@ const DataSessionsList = ({
     }
 
     return groups;
-  }, [visible, showCycleBlocks, hasPrecomputedCycles, cycleSize]);
+  }, [renderedVisible, showCycleBlocks, hasPrecomputedCycles, cycleSize]);
 
   const totals = useMemo(() => {
     let pass = 0;
@@ -1088,30 +1091,32 @@ const DataSessionsList = ({
                     <div key={run.key}>
                       <CycleHeader group={run} location={run.location} />
                       {run.views.map((v) => (
-                        <SessionRow
-                          key={v.item.sessionId}
-                          view={v}
-                          grid={GRID}
-                          showLocation
-                          isSelected={selectedSessionId === v.item.sessionId}
-                          isOpen={expanded.has(v.item.sessionId)}
-                          onToggle={() => toggleExpand(v.item.sessionId)}
-                          onOpenDetail={() => onSelectSession(v.item.sessionId)}
-                        />
+                        <LazyRow key={v.item.sessionId}>
+                          <SessionRow
+                            view={v}
+                            grid={GRID}
+                            showLocation
+                            isSelected={selectedSessionId === v.item.sessionId}
+                            isOpen={expanded.has(v.item.sessionId)}
+                            onToggle={() => toggleExpand(v.item.sessionId)}
+                            onOpenDetail={() => onSelectSession(v.item.sessionId)}
+                          />
+                        </LazyRow>
                       ))}
                     </div>
                   ))
                 : day.views.map((v) => (
-                    <SessionRow
-                      key={v.item.sessionId}
-                      view={v}
-                      grid={GRID}
-                      showLocation
-                      isSelected={selectedSessionId === v.item.sessionId}
-                      isOpen={expanded.has(v.item.sessionId)}
-                      onToggle={() => toggleExpand(v.item.sessionId)}
-                      onOpenDetail={() => onSelectSession(v.item.sessionId)}
-                    />
+                    <LazyRow key={v.item.sessionId}>
+                      <SessionRow
+                        view={v}
+                        grid={GRID}
+                        showLocation
+                        isSelected={selectedSessionId === v.item.sessionId}
+                        isOpen={expanded.has(v.item.sessionId)}
+                        onToggle={() => toggleExpand(v.item.sessionId)}
+                        onOpenDetail={() => onSelectSession(v.item.sessionId)}
+                      />
+                    </LazyRow>
                   ))}
             </div>
           ))
@@ -1180,15 +1185,16 @@ const DataSessionsList = ({
                 {/* Επίπεδη λίστα: το cycle φαίνεται ως badge πάνω στη γραμμή. */}
                 {!isCollapsed && !showCycleBlocks &&
                   group.views.map((v) => (
-                    <SessionRow
-                      key={v.item.sessionId}
-                      view={v}
-                      grid={GRID}
-                      isSelected={selectedSessionId === v.item.sessionId}
-                      isOpen={expanded.has(v.item.sessionId)}
-                      onToggle={() => toggleExpand(v.item.sessionId)}
-                      onOpenDetail={() => onSelectSession(v.item.sessionId)}
-                    />
+                    <LazyRow key={v.item.sessionId}>
+                      <SessionRow
+                        view={v}
+                        grid={GRID}
+                        isSelected={selectedSessionId === v.item.sessionId}
+                        isOpen={expanded.has(v.item.sessionId)}
+                        onToggle={() => toggleExpand(v.item.sessionId)}
+                        onOpenDetail={() => onSelectSession(v.item.sessionId)}
+                      />
+                    </LazyRow>
                   ))}
 
                 {!isCollapsed && showCycleBlocks &&
@@ -1197,15 +1203,16 @@ const DataSessionsList = ({
                       <CycleHeader group={cycleGroup} />
 
                       {cycleGroup.views.map((v) => (
-                        <SessionRow
-                          key={v.item.sessionId}
-                          view={v}
-                          grid={GRID}
-                          isSelected={selectedSessionId === v.item.sessionId}
-                          isOpen={expanded.has(v.item.sessionId)}
-                          onToggle={() => toggleExpand(v.item.sessionId)}
-                          onOpenDetail={() => onSelectSession(v.item.sessionId)}
-                        />
+                        <LazyRow key={v.item.sessionId}>
+                          <SessionRow
+                            view={v}
+                            grid={GRID}
+                            isSelected={selectedSessionId === v.item.sessionId}
+                            isOpen={expanded.has(v.item.sessionId)}
+                            onToggle={() => toggleExpand(v.item.sessionId)}
+                            onOpenDetail={() => onSelectSession(v.item.sessionId)}
+                          />
+                        </LazyRow>
                       ))}
                     </div>
                   ))}
@@ -1214,6 +1221,62 @@ const DataSessionsList = ({
           })
         )}
       </div>
+    </div>
+  );
+};
+
+/* ── lazy row ──────────────────────────────────────────────────────────── */
+
+/**
+ * Κάθε session είναι ~120 DOM nodes· με ~5000 sessions η σελίδα έφτανε 600k nodes / 1.4GB.
+ * Το LazyRow σχεδιάζει το περιεχόμενο ΜΟΝΟ όταν η γραμμή είναι κοντά στο viewport· αλλιώς
+ * μένει ένα κενό div με το ύψος που είχε (εκτίμηση την πρώτη φορά, μέτρηση μετά), ώστε το
+ * scroll, τα sticky headers και η ομαδοποίηση να μένουν ανέγγιχτα.
+ * Ένας κοινός IntersectionObserver για όλες τις γραμμές (όχι ένας ανά γραμμή).
+ */
+const LAZY_ROW_ESTIMATED_HEIGHT = 44;
+const LAZY_ROW_MARGIN = "1500px 0px";
+
+const lazyRowCallbacks = new WeakMap<Element, (isNear: boolean) => void>();
+let lazyRowObserver: IntersectionObserver | null = null;
+
+const getLazyRowObserver = (): IntersectionObserver => {
+  if (!lazyRowObserver) {
+    lazyRowObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) lazyRowCallbacks.get(entry.target)?.(entry.isIntersecting);
+      },
+      { rootMargin: LAZY_ROW_MARGIN },
+    );
+  }
+  return lazyRowObserver;
+};
+
+const LazyRow = ({ children }: { children: ReactNode }) => {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const lastHeightRef = useRef(LAZY_ROW_ESTIMATED_HEIGHT);
+  const supportsObserver = typeof IntersectionObserver !== "undefined";
+  const [isNear, setIsNear] = useState(!supportsObserver);
+
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el || !supportsObserver) return;
+    const observer = getLazyRowObserver();
+    lazyRowCallbacks.set(el, (near) => {
+      // Πριν γίνει placeholder, κρατάμε το πραγματικό ύψος (π.χ. ανοιχτή γραμμή).
+      if (!near && el.offsetHeight > 0) lastHeightRef.current = el.offsetHeight;
+      setIsNear(near);
+    });
+    observer.observe(el);
+    return () => {
+      observer.unobserve(el);
+      lazyRowCallbacks.delete(el);
+    };
+  }, [supportsObserver]);
+
+  return (
+    <div ref={wrapperRef} style={isNear ? undefined : { height: lastHeightRef.current }}>
+      {isNear ? children : null}
     </div>
   );
 };
