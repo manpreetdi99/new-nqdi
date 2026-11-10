@@ -5,12 +5,15 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://192.168.10.44:
 
 const AUTH_TOKEN_KEY = "nqdi-auth-token";
 
-// sessionStorage (όχι localStorage): το token φεύγει όταν κλείσει το tab και δεν μοιράζεται μεταξύ tabs/παραθύρων.
-export const getAuthToken = (): string | null => sessionStorage.getItem(AUTH_TOKEN_KEY);
+// localStorage: το token μοιράζεται μεταξύ tabs, ώστε ένα νέο tab να μη ζητά ξανά login όσο το session
+// ισχύει. Τη λήξη (30' αδράνεια) την αποφασίζει ο server· το logout σε ένα tab σβήνει το token για όλα.
+export const AUTH_TOKEN_STORAGE_KEY = AUTH_TOKEN_KEY;
+
+export const getAuthToken = (): string | null => localStorage.getItem(AUTH_TOKEN_KEY);
 
 export const setAuthToken = (token: string | null): void => {
-  if (token) sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-  else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+  else localStorage.removeItem(AUTH_TOKEN_KEY);
 };
 
 /** Headers με το Bearer token — για κλήσεις που δεν περνούν από το requestJson (π.χ. direct fetch). */
@@ -922,6 +925,14 @@ export async function updateCallComment(
     },
     body: JSON.stringify({ database, session_id, comment }),
   });
+}
+
+/** Καταγεγραμμένο ιστορικό σχολίων (dbo.AppCommentHistory στη users DB) για μια βάση. */
+export async function fetchCommentHistory(
+  database: string,
+): Promise<{ rows: Array<{ session_id: string; comment: string | null; changed_by: string | null; changed_at: string }> }> {
+  const params = new URLSearchParams({ database });
+  return requestJson(`/api/calls/comment_history?${params.toString()}`);
 }
 
 export async function runBenchmarkApi(

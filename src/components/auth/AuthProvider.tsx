@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useIdleLogout } from "@/hooks/use-idle-logout";
 import {
+  AUTH_TOKEN_STORAGE_KEY,
   fetchMe,
   getAuthToken,
   loginRequest,
@@ -82,6 +83,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, []);
+
+  // Logout (ή login) σε άλλο tab: το token στο localStorage άλλαξε — ακολούθα το.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== AUTH_TOKEN_STORAGE_KEY) return;
+      if (!event.newValue) {
+        setUser(null);
+        setStatus("signed-out");
+        queryClient.clear();
+      } else {
+        fetchMe()
+          .then((sessionUser) => {
+            setUser(sessionUser);
+            setStatus("signed-in");
+          })
+          .catch(() => undefined);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [queryClient]);
 
   // 401 από οποιοδήποτε request ενώ ήμασταν συνδεδεμένοι = έληξε το session στον server.
   useEffect(() => {

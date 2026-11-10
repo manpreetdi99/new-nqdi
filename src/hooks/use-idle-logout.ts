@@ -4,6 +4,28 @@ import { IDLE_CHECK_INTERVAL_MS, IDLE_LIMIT_MS, PING_INTERVAL_MS, isIdle, should
 
 const ACTIVITY_EVENTS = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "wheel"] as const;
 
+/** Κοινό ανάμεσα στα tabs: δραστηριότητα σε οποιοδήποτε tab κρατά ζωντανό το session όλων. */
+const LAST_ACTIVITY_KEY = "nqdi-last-activity";
+/** Αποφυγή εγγραφής στο localStorage σε κάθε mousemove. */
+const ACTIVITY_WRITE_THROTTLE_MS = 5_000;
+
+const readSharedActivity = (fallback: number): number => {
+  try {
+    const value = Number(localStorage.getItem(LAST_ACTIVITY_KEY));
+    return Number.isFinite(value) && value > 0 ? Math.max(value, fallback) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const writeSharedActivity = (at: number): void => {
+  try {
+    localStorage.setItem(LAST_ACTIVITY_KEY, String(at));
+  } catch {
+    // Αν το storage δεν είναι διαθέσιμο, μένει η τοπική (ανά tab) μέτρηση.
+  }
+};
+
 interface IdleLogoutOptions {
   enabled: boolean;
   onIdle: () => void;
@@ -11,8 +33,8 @@ interface IdleLogoutOptions {
 }
 
 /**
- * Αποσυνδέει τον χρήστη μετά από IDLE_LIMIT_MS χωρίς δραστηριότητα και στέλνει heartbeat στο backend
- * όσο είναι ενεργός. Συγκρίνει πάντα με Date.now() ώστε ένα sleep/hibernate του υπολογιστή να μετράει ως idle.
+ * Αποσυνδέει τον χρήστη μετά από IDLE_LIMIT_MS χωρίς δραστηριότητα (σε ΟΛΑ τα tabs) και στέλνει heartbeat
+ * στο backend όσο είναι ενεργός. Συγκρίνει πάντα με Date.now() ώστε ένα sleep/hibernate να μετράει ως idle.
  */
 export function useIdleLogout({ enabled, onIdle, onHeartbeat }: IdleLogoutOptions): void {
   const callbacks = useRef({ onIdle, onHeartbeat });
@@ -21,15 +43,23 @@ export function useIdleLogout({ enabled, onIdle, onHeartbeat }: IdleLogoutOption
   useEffect(() => {
     if (!enabled) return;
 
-    let lastActivityAt = Date.now();
+    // Ένα νέο tab ξεκινά από την κοινή τελευταία δραστηριότητα, όχι από «τώρα».
+    let lastActivityAt = readSharedActivity(Date.now());
     let lastPingAt = Date.now();
+    let lastWriteAt = 0;
 
     const markActivity = () => {
-      lastActivityAt = Date.now();
+      const now = Date.now();
+      lastActivityAt = now;
+      if (now - lastWriteAt >= ACTIVITY_WRITE_THROTTLE_MS) {
+        lastWriteAt = now;
+        writeSharedActivity(now);
+      }
     };
 
     const check = () => {
       const now = Date.now();
+      lastActivityAt = readSharedActivity(lastActivityAt);
       if (isIdle(lastActivityAt, now, IDLE_LIMIT_MS)) {
         callbacks.current.onIdle();
         return;
