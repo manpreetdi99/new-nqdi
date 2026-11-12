@@ -2,7 +2,7 @@
  * Pure helpers για τα panels των native πηγών (NativeCallPanels) — χωρίς React, ώστε να
  * ελέγχονται μόνα τους.
  */
-import type { CallDeviceInfo, CallEventRow, CallSide, CallTraceLogRow, MosTestRow, SpeechSampleRow, SyncDeviceRow } from "@/lib/api";
+import type { CallDeviceInfo, CallEventRow, CallSide, CallTraceLogRow, MosTestRow, SpeechSampleRow, SyncDeviceRow, TechLockInfo } from "@/lib/api";
 
 /** Όλα τα keys πλευράς του CDR (backend CDR_SIDE_COLUMNS) — ελέγχεται στα tests ότι το
  *  buildDeviceCdrGroups τα δείχνει όλα, από μία φορά. */
@@ -23,6 +23,30 @@ export interface DeviceCdrGroup { title: string; rows: DeviceCdrRow[] }
 
 /** Η πρώτη τιμή που δεν είναι null/κενή. */
 const firstValue = (...values: unknown[]): unknown => values.find((v) => v != null && v !== "") ?? null;
+
+const TECH_LOCK_LABELS = ["GSM / EDGE", "UMTS", "LTE", "5G NR"] as const;
+
+/**
+ * Forcing (ForcingInfo) -> κείμενο για την κάρτα. Τα flags δηλώνουν ποιες τεχνολογίες
+ * επιτρέπονται· π.χ. μόνο GSM/EDGE σημαίνει κλειδωμένο 2G. Χωρίς ForcingInfo row ή με
+ * όλα τα flags false (χωρίς ενεργό τεχνολογία) γράφουμε «NO».
+ */
+export function formatTechLock(lock: TechLockInfo | null | undefined): string {
+  if (!lock) return "NO";
+  const hasNr = lock.nr5g || lock.nr5gSa || lock.nr5gNsa;
+  const active = [lock.gsm, lock.umts, lock.lte, hasNr].filter(Boolean).length;
+  if (active === 0) return "NO";
+  if (active === TECH_LOCK_LABELS.length) return "Free (all technologies)";
+  const labels: string[] = [];
+  if (lock.gsm) labels.push(TECH_LOCK_LABELS[0]);
+  if (lock.umts) labels.push(TECH_LOCK_LABELS[1]);
+  if (lock.lte) labels.push(TECH_LOCK_LABELS[2]);
+  if (lock.nr5g) labels.push(TECH_LOCK_LABELS[3]);
+  else if (lock.nr5gSa && lock.nr5gNsa) labels.push("5G NR SA + NSA");
+  else if (lock.nr5gSa) labels.push("5G NR SA");
+  else if (lock.nr5gNsa) labels.push("5G NR NSA");
+  return labels.join(" + ");
+}
 
 /**
  * Ενιαίος πίνακας «Scanner & Κινητό»: device info (DmnDevice / FileList) + CDR (FactCDRVoice),
@@ -63,6 +87,12 @@ export function buildDeviceCdrGroups(info: CallDeviceInfo | null, cdrA: SideValu
     {
       title: "Αρχείο & διαδρομή",
       rows: [
+        // Job/Campaign names: το ζητούμενο «Job Name» και «Campaign Name» του A-LEVEL,
+        // στην πάντα-ορατή κάρτα (όχι πίσω από το «More details»).
+        { label: "Job Name", a: firstValue(info?.jobNames?.a), b: firstValue(info?.jobNames?.b) },
+        { label: "Campaign Name", a: firstValue(f?.CampaignName, f?.CollectionName), b: firstValue(f?.CampaignName, f?.CollectionName) },
+        // Forcing: GSM/EDGE, LTE, 5G NR κ.λπ. — στην πάντα-ορατή κάρτα· «NO» όταν δεν υπάρχει.
+        { label: "Forcing", a: formatTechLock(info?.techLock?.a), b: formatTechLock(info?.techLock?.b) },
         { label: "File", a: firstValue(f?.ASideFileName, a.FileName), b: firstValue(f?.BSideFileName, b.FileName) },
         { label: "Location", a: f?.ASideLocation ?? null, b: f?.BSideLocation ?? null },
         ...cdr(["FileId", "RouteName", "Category", "Mobility", "Client", "System"]),

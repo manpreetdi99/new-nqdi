@@ -3,7 +3,7 @@ KPI tiles, call details, MOS, ResultsKPI, A/B σύγκριση, device info,
 markers, handovers, voice codec, technology timeline."""
 from fastapi import APIRouter, HTTPException, Query
 
-from api_utils import _rows
+from api_utils import _rows, fetch_forcing_lock
 from db import get_connection
 from routers.call_analysis import unclassified_reason
 
@@ -449,6 +449,21 @@ def get_call_device_info(
         columns = [col[0] for col in cursor.description] if cursor.description else []
         file_info = {columns[i]: row[i] for i in range(len(columns))} if row else {}
 
+        # Campaign name σε ξεχωριστό query: παλιές βάσεις μπορεί να μην έχουν
+        # FileList.CampaignName, οπότε δεν ρισκάρουμε όλο το endpoint για μια στήλη.
+        try:
+            cursor.execute("""
+                SELECT TOP 1 COALESCE(NULLIF(FL.CampaignName, ''), FL.CollectionName)
+                FROM CallAnalysis CA
+                LEFT JOIN FileList FL ON FL.FileId = CA.FileId
+                WHERE CA.SessionId = TRY_CONVERT(BIGINT, ?)
+            """, (session_id,))
+            r = cursor.fetchone()
+            if r and r[0] is not None:
+                file_info["CampaignName"] = r[0]
+        except Exception:
+            pass
+
         # DmnDevice info for A-side via FactLTERadio
         a_device = None
         try:
@@ -525,11 +540,115 @@ def get_call_device_info(
         except Exception:
             pass
 
+        # Job name ανά πλευρά — πλέον από το DmnFile (DmnFile.JobName), που δίνει το
+        # πραγματικό job level (π.χ. 'Victus_SHIP_voice') και όχι το call-level label.
+        # Το campaign name είναι σε επίπεδο αρχείου (FileList.CampaignName) και μπαίνει
+        # στο fileInfo. Fallback στο CallSession.JobName μόνο αν το DmnFile δεν υπάρχει
+        # ή δεν έχει τιμή (παλιές βάσεις χωρίς DmnFile).
+        job_names = {"a": None, "b": None}
+        try:
+            cursor.execute("""
+                ;WITH pair_root AS (
+                    SELECT TOP (1)
+                        CASE
+                            WHEN CA.Side = 'B' AND CA.SessionIdA IS NOT NULL THEN CA.SessionIdA
+                            ELSE CA.SessionId
+                        END AS ASessionId,
+                        (SELECT TOP 1 CA2.SessionId
+                         FROM CallAnalysis CA2
+                         WHERE CA2.Side = 'B'
+                           AND CA2.SessionIdA = CASE
+                                   WHEN CA.Side = 'B' AND CA.SessionIdA IS NOT NULL THEN CA.SessionIdA
+                                   ELSE CA.SessionId
+                               END) AS BSessionId
+                    FROM CallAnalysis CA
+                    WHERE CA.SessionId = TRY_CONVERT(BIGINT, ?)
+                       OR CA.SessionIdA = TRY_CONVERT(BIGINT, ?)
+                )
+                SELECT
+                    (SELECT TOP 1 DF.JobName
+                     FROM Sessions S
+                     JOIN DmnFile DF ON DF.FileId = S.FileId
+                     WHERE S.SessionId = PR.ASessionId
+                       AND NULLIF(DF.JobName, '') IS NOT NULL) AS AJobName,
+                    (SELECT TOP 1 DF2.JobName
+                     FROM Sessions S2
+                     JOIN DmnFile DF2 ON DF2.FileId = S2.FileId
+                     WHERE S2.SessionId = PR.BSessionId
+                       AND NULLIF(DF2.JobName, '') IS NOT NULL) AS BJobName
+                FROM pair_root PR
+            """, (session_id, session_id))
+            r = cursor.fetchone()
+            if r:
+                job_names = {"a": r[0], "b": r[1]}
+        except Exception:
+            pass
+
+        if job_names["a"] is None and job_names["b"] is None:
+            try:
+                cursor.execute("""
+                    ;WITH pair_root AS (
+                        SELECT TOP (1)
+                            CASE
+                                WHEN CA.Side = 'B' AND CA.SessionIdA IS NOT NULL THEN CA.SessionIdA
+                                ELSE CA.SessionId
+                            END AS ASessionId
+                        FROM CallAnalysis CA
+                        WHERE CA.SessionId = TRY_CONVERT(BIGINT, ?)
+                           OR CA.SessionIdA = TRY_CONVERT(BIGINT, ?)
+                    )
+                    SELECT
+                        (SELECT TOP 1 CSN.JobName
+                         FROM CallSession CSN
+                         WHERE CSN.SessionId = PR.ASessionId) AS AJobName,
+                        (SELECT TOP 1 CSN2.JobName
+                         FROM CallAnalysis CA2
+                         JOIN CallSession CSN2 ON CSN2.SessionId = CA2.SessionId
+                         WHERE CA2.Side = 'B' AND CA2.SessionIdA = PR.ASessionId) AS BJobName
+                    FROM pair_root PR
+                """, (session_id, session_id))
+                r = cursor.fetchone()
+                if r:
+                    job_names = {"a": r[0], "b": r[1]}
+            except Exception:
+                pass
+
+        # Technology lock της συσκευής (ForcingInfo) ανά πλευρά — GSM/EDGE, LTE, 5G NR κ.λπ.
+        tech_lock = {"a": None, "b": None}
+        try:
+            cursor.execute("""
+                ;WITH pair_root AS (
+                    SELECT TOP (1)
+                        CASE
+                            WHEN CA.Side = 'B' AND CA.SessionIdA IS NOT NULL THEN CA.SessionIdA
+                            ELSE CA.SessionId
+                        END AS ASessionId
+                    FROM CallAnalysis CA
+                    WHERE CA.SessionId = TRY_CONVERT(BIGINT, ?)
+                       OR CA.SessionIdA = TRY_CONVERT(BIGINT, ?)
+                )
+                SELECT
+                    PR.ASessionId,
+                    (SELECT TOP 1 CA2.SessionId
+                     FROM CallAnalysis CA2
+                     WHERE CA2.Side = 'B' AND CA2.SessionIdA = PR.ASessionId) AS BSessionId
+                FROM pair_root PR
+            """, (session_id, session_id))
+            r = cursor.fetchone()
+            if r:
+                tech_lock["a"] = fetch_forcing_lock(cursor, r[0])
+                if r[1] is not None:
+                    tech_lock["b"] = fetch_forcing_lock(cursor, r[1])
+        except Exception:
+            pass
+
         conn.close()
         return {
             "fileInfo": file_info,
             "aSideDevice": a_device,
             "bSideDevice": b_device,
+            "jobNames": job_names,
+            "techLock": tech_lock,
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

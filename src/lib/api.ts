@@ -205,6 +205,25 @@ export async function fetchDatabases(): Promise<string[]> {
   return json.databases;
 }
 
+export interface AppendAuditKpisResult {
+  added: number;
+  duplicates: number;
+  rejected: number;
+  total: number;
+}
+
+/** Προσθέτει drop/fail γραμμές (CSV του «Export KPIs») στο exports/audit-kpis-historic.csv του backend. */
+export async function appendAuditKpis(csv: string, options?: RequestOptions): Promise<AppendAuditKpisResult> {
+  return requestJson<AppendAuditKpisResult>("/api/audit_kpis/append", {
+    timeoutMs: 60000,
+    retries: 0,
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ csv }),
+  });
+}
+
 export async function fetchCollectionNames(database: string, options?: RequestOptions): Promise<string[]> {
   const params = new URLSearchParams({ database });
   const json = await requestJson<{ collections: string[] }>(`/api/collections?${params.toString()}`, options);
@@ -1115,6 +1134,16 @@ export interface CallL3MessagesResponse {
   message?: string;
 }
 
+/** Technology lock από το ForcingInfo. True = η τεχνολογία επιτρέπεται στη συσκευή. */
+export interface TechLockInfo {
+  gsm: boolean;
+  umts: boolean;
+  lte: boolean;
+  nr5g: boolean;
+  nr5gNsa: boolean;
+  nr5gSa: boolean;
+}
+
 export interface CallDeviceInfo {
   fileInfo: {
     ASideDevice: string | null;
@@ -1131,6 +1160,19 @@ export interface CallDeviceInfo {
     BSideFileName: string | null;
     ASideLocation: string | null;
     BSideLocation: string | null;
+    CampaignName?: string | null;
+    CollectionName?: string | null;
+  };
+  /** Job name ανά πλευρά (DmnFile.JobName μέσω Sessions.FileId) — μόνο στην A για data sessions. */
+  jobNames?: {
+    a: string | null;
+    b: string | null;
+  };
+  /** Technology lock ανά πλευρά (ForcingInfo): true = η τεχνολογία είναι επιτρεπτή.
+   *  Όλα false = υπάρχει forcing χωρίς ενεργή τεχνολογία (στην πράξη «free»). */
+  techLock?: {
+    a: TechLockInfo | null;
+    b: TechLockInfo | null;
   };
   aSideDevice: {
     Model: string | null;

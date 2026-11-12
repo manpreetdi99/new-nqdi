@@ -38,6 +38,56 @@ def rows_response(cursor, key: str = "rows") -> Response:
 SCATTER_MAX_POINTS = 1500
 
 
+def fetch_forcing_lock(cursor, session_id):
+    """Technology lock της συσκευής από το ForcingInfo, για ένα session.
+
+    Επιστρέφει {gsm, umts, lte, nr5g, nr5gNsa, nr5gSa} (True = τεχνολογία επιτρεπτή)
+    ή None όταν δεν υπάρχει forcing. Όλα False = υπάρχει ForcingInfo row χωρίς κανένα
+    active flag, που στην πράξη σημαίνει «χωρίς κλείδωμα» (free).
+
+    Το ForcingInfoSessionsBridge δίνει όλα τα sessions ενός job (ένα ForcingId ->
+    πολλά SessionId), γι' αυτό προτιμάται· fallback στο ForcingInfo.SessionId για
+    παλιότερες βάσεις χωρίς bridge. Πίνακες που λείπουν -> None, χωρίς να σκάει το endpoint.
+    """
+    sql = """
+        SELECT TOP 1
+            FI.TechGSMActive,
+            FI.TechUMTSActive,
+            FI.TechLTEActive,
+            FI.TechNR5GActive,
+            FI.TechNR5GNSAActive,
+            FI.TechNR5GSAActive
+        FROM {source}
+        WHERE {where}
+        ORDER BY FI.MsgTime DESC, FI.ForcingId DESC
+    """
+    attempts = [
+        (sql.format(
+            source="ForcingInfoSessionsBridge B INNER JOIN ForcingInfo FI ON FI.ForcingId = B.ForcingId",
+            where="B.SessionId = TRY_CONVERT(BIGINT, ?)"), (str(session_id),)),
+        (sql.format(
+            source="ForcingInfo FI",
+            where="FI.SessionId = TRY_CONVERT(BIGINT, ?)"), (str(session_id),)),
+    ]
+    for query, params in attempts:
+        try:
+            cursor.execute(query, params)
+            row = cursor.fetchone()
+        except Exception:
+            continue
+        if row is None:
+            continue
+        return {
+            "gsm": bool(row[0]),
+            "umts": bool(row[1]),
+            "lte": bool(row[2]),
+            "nr5g": bool(row[3]),
+            "nr5gNsa": bool(row[4]),
+            "nr5gSa": bool(row[5]),
+        }
+    return None
+
+
 def sinr_throughput_scatter(rows, operators=("COSMOTE", "VODAFONE", "NOVA")):
     """Scatter "SINR → Throughput" ανά operator (σελίδα DATA-BANDWIDTH του .pbix, 14.4 DL
     και 14.6 UL). `rows`: (operator, "DL"|"UL", sinr_db, throughput_mbps) — ένα ανά test.

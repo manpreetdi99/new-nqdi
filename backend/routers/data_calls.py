@@ -1,7 +1,7 @@
 """Σελίδα Data Sessions: λίστα data tests (CDRCombined)."""
 from fastapi import APIRouter, HTTPException, Query
 
-from api_utils import rows_response
+from api_utils import fetch_forcing_lock, rows_response
 from db import get_connection
 
 router = APIRouter(tags=["data-calls"])
@@ -235,6 +235,20 @@ def get_data_device_info(
         columns = [col[0] for col in cursor.description] if cursor.description else []
         file_info = {columns[i]: row[i] for i in range(len(columns))} if row else {}
 
+        # Campaign name σε ξεχωριστό query, ίδια λογική με το call_device_info.
+        try:
+            cursor.execute("""
+                SELECT TOP 1 COALESCE(NULLIF(FL.CampaignName, ''), FL.CollectionName)
+                FROM Sessions S
+                LEFT JOIN FileList FL ON FL.FileId = S.FileId
+                WHERE S.SessionId = TRY_CONVERT(BIGINT, ?)
+            """, (session_id,))
+            r = cursor.fetchone()
+            if r and r[0] is not None:
+                file_info["CampaignName"] = r[0]
+        except Exception:
+            pass
+
         # DmnDevice info for the device that ran this data session
         a_device = None
         try:
@@ -303,11 +317,53 @@ def get_data_device_info(
         except Exception:
             pass
 
+        # Job name της data session — πλέον από το DmnFile (DmnFile.JobName), μέσω του
+        # Sessions.FileId, ώστε να ταιριάζει με το QueryEditor template και το Call Detail.
+        # Οι data sessions είναι ανά συσκευή, οπότε η B πλευρά μένει κενή.
+        # Fallback στο DataSession.JobName μόνο αν το DmnFile δεν υπάρχει ή δεν έχει τιμή.
+        job_names = {"a": None, "b": None}
+        try:
+            cursor.execute("""
+                SELECT TOP 1 DF.JobName
+                FROM Sessions S
+                JOIN DmnFile DF ON DF.FileId = S.FileId
+                WHERE S.SessionId = TRY_CONVERT(BIGINT, ?)
+                  AND NULLIF(DF.JobName, '') IS NOT NULL
+            """, (session_id,))
+            r = cursor.fetchone()
+            if r:
+                job_names["a"] = r[0]
+        except Exception:
+            pass
+
+        if job_names["a"] is None:
+            try:
+                cursor.execute("""
+                    SELECT TOP 1 DS.JobName
+                    FROM DataSession DS
+                    WHERE DS.SessionId = TRY_CONVERT(BIGINT, ?)
+                """, (session_id,))
+                r = cursor.fetchone()
+                if r:
+                    job_names["a"] = r[0]
+            except Exception:
+                pass
+
+        # Technology lock της συσκευής (ForcingInfo) — μόνο για την A πλευρά, αφού κάθε
+        # data session ανήκει σε μία συσκευή.
+        tech_lock = {"a": None, "b": None}
+        try:
+            tech_lock["a"] = fetch_forcing_lock(cursor, session_id)
+        except Exception:
+            pass
+
         conn.close()
         return {
             "fileInfo": file_info,
             "aSideDevice": a_device,
             "bSideDevice": b_device,
+            "jobNames": job_names,
+            "techLock": tech_lock,
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

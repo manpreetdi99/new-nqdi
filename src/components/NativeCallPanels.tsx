@@ -257,10 +257,16 @@ function DeviceSideCard({ side, groups }: { side: CallSide; groups: DeviceCdrGro
 
 /** Συσκευή και αρχείο (βλ. buildDeviceCdrGroups) φαίνονται πάντα, ως κάρτα ανά πλευρά. Τα
  *  υπόλοιπα του CDR είναι πίσω από το «More details». Από τη γραμμή της κλήσης λείπουν όσα
- *  δείχνει ήδη ο header (status, τύπος, έναρξη/λήξη, διάρκεια, setup time). */
-function DeviceCdrSection({ database, sessionId, deviceInfo }: { database: string; sessionId: string; deviceInfo: CallDeviceInfo | null }) {
-  const [moreOpen, setMoreOpen] = useLocalStorage<boolean>("call-detail-native-device-more-open", false);
-  const state = useFetch(() => fetchCallCdr(database, sessionId), [database, sessionId]);
+ *  δείχνει ήδη ο header (status, τύπος, έναρξη/λήξη, διάρκεια, setup time).
+ *  `enableCdr=false` για data sessions: ίδιο panel/κάρτες, χωρίς FactCDRVoice (δεν υπάρχει). */
+export function DeviceCdrSection({ database, sessionId, deviceInfo, enableCdr = true }: {
+  database: string;
+  sessionId: string;
+  deviceInfo: CallDeviceInfo | null;
+  enableCdr?: boolean;
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const state = useFetch(enableCdr ? () => fetchCallCdr(database, sessionId) : null, [database, sessionId, enableCdr]);
   const call = state.data?.call ?? null;
   const allGroups = buildDeviceCdrGroups(deviceInfo, state.data?.a ?? null, state.data?.b ?? null);
   const cardGroups = allGroups.filter((g) => DEVICE_CARD_GROUPS.includes(g.title));
@@ -275,7 +281,7 @@ function DeviceCdrSection({ database, sessionId, deviceInfo }: { database: strin
   return (
     <Section
       title="Scanner & Κινητό"
-      subtitle="(DmnDevice · FileList · FactCDRVoice)"
+      subtitle={enableCdr ? "(DmnDevice · FileList · FactCDRVoice)" : "(DmnDevice · FileList)"}
       open
     >
       {state.error && <p className="text-xs text-destructive">Σφάλμα CDR: {state.error}</p>}
@@ -377,7 +383,7 @@ export function CallEventsPanel({ database, sessionId, hoveredTime, onHoverTime,
   onHoverTime: (t: number | null) => void;
   onVoiceEvents?: (events: CallEventRow[]) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-events-open-v2", false);
+  const [open, setOpen] = useState(false);
   const [groups, setGroups] = useLocalStorage<CallEventGroup[]>("call-detail-native-event-groups", ["Voice Service", "RRM"]);
   const [side, setSide] = useState<SideFilter>("both");
   // Όλα τα groups μία φορά — το φίλτρο είναι μόνο εμφάνισης, χωρίς refetch.
@@ -516,8 +522,9 @@ function RtpSection({ database, sessionId, hoveredTime, onHoverTime }: {
   hoveredTime: number | null;
   onHoverTime: (t: number | null) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-rtp-open-v2", false);
-  const state = useFetch(() => fetchCallRtp(database, sessionId), [database, sessionId]);
+  const [open, setOpen] = useState(false);
+  // Lazy: φορτώνει μόνο όταν ανοίξει το panel.
+  const state = useFetch(open ? () => fetchCallRtp(database, sessionId) : null, [database, sessionId, open]);
   const samples = useMemo(() => state.data?.samples ?? [], [state.data]);
   const series = useMemo(() => {
     const bySide = { A: [] as Array<{ t: number; jitter: number | null }>, B: [] as Array<{ t: number; jitter: number | null }> };
@@ -591,10 +598,11 @@ function MarkersSection({ database, sessionId, hoveredTime, onHoverTime }: {
   hoveredTime: number | null;
   onHoverTime: (t: number | null) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-markers-open", false);
+  const [open, setOpen] = useState(false);
   const [hiddenTypes, setHiddenTypes] = useState<string[]>([]);
   const [side, setSide] = useState<SideFilter>("both");
-  const state = useFetch(() => fetchCallMarkersV2(database, sessionId), [database, sessionId]);
+  // Lazy: φορτώνει μόνο όταν ανοίξει το panel.
+  const state = useFetch(open ? () => fetchCallMarkersV2(database, sessionId) : null, [database, sessionId, open]);
   const markers = useMemo(() => state.data?.markers ?? [], [state.data]);
   const types = useMemo(() => [...new Set(markers.map((m) => m.MarkerType ?? "—"))], [markers]);
   const visible = markers.filter((m) => !hiddenTypes.includes(m.MarkerType ?? "—") && (side === "both" || m.Side === side));
@@ -729,7 +737,7 @@ function CallAnalysisSection({ database, sessionId, onData }: {
   sessionId: string;
   onData?: (data: CallAnalysisResponse | null) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-ca-open", false);
+  const [open, setOpen] = useState(false);
   // Φορτώνει πάντα (όχι lazy): το disconnect του classifier μπαίνει και στο signal chart.
   const state = useFetch(() => fetchCallAnalysis(database, sessionId), [database, sessionId]);
   const data = state.data;
@@ -908,7 +916,7 @@ function MosSpeechSection({ database, sessionId, hoveredTime, onHoverTime }: {
   hoveredTime: number | null;
   onHoverTime: (t: number | null) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-speech-open", false);
+  const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const speech = useFetch(open ? () => fetchSpeechSamples(database, sessionId) : null, [database, sessionId, open]);
   const mos = useFetch(open ? () => fetchMosTestDetail(database, sessionId) : null, [database, sessionId, open]);
@@ -1099,8 +1107,9 @@ function CapabilitySide({ side, data }: { side: CallSide; data: UeCapabilitySide
 }
 
 function UeCapabilitySection({ database, sessionId }: { database: string; sessionId: string }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-uecap-open", false);
-  const state = useFetch(() => fetchUeCapability(database, sessionId), [database, sessionId]);
+  const [open, setOpen] = useState(false);
+  // Lazy: φορτώνει μόνο όταν ανοίξει το panel.
+  const state = useFetch(open ? () => fetchUeCapability(database, sessionId) : null, [database, sessionId, open]);
   const rats = (s: UeCapabilitySide | null | undefined) => s?.items.map((i) => i.ratType).join(", ") || "—";
 
   return (
@@ -1137,7 +1146,7 @@ function SyncSection({ database, sessionId, callStart, callEnd, onNavigateToCall
   callEnd: string;
   onNavigateToCall?: (sessionId: string) => void;
 }) {
-  const [open, setOpen] = useLocalStorage<boolean>("call-detail-native-sync-open", false);
+  const [open, setOpen] = useState(false);
   const [at, setAt] = useState<string>(() => callMidpoint(callStart, callEnd) ?? "");
   const state = useFetch(open && at ? () => fetchSyncDevices(database, at) : null, [database, open, at]);
   const devices = state.data?.devices ?? [];
@@ -1241,7 +1250,7 @@ export function NativeCallPanels({
 }: NativeCallPanelsProps) {
   const timed = { database, sessionId, hoveredTime, onHoverTime };
   return (
-    <>
+    <Fragment key={sessionId}>
       <CallAnalysisSection database={database} sessionId={sessionId} onData={onCallAnalysis} />
       <MarkersSection {...timed} />
       <MosSpeechSection {...timed} />
@@ -1249,6 +1258,6 @@ export function NativeCallPanels({
       <UeCapabilitySection database={database} sessionId={sessionId} />
       <SyncSection database={database} sessionId={sessionId} callStart={callStart} callEnd={callEnd} onNavigateToCall={onNavigateToCall} />
       <DeviceCdrSection database={database} sessionId={sessionId} deviceInfo={deviceInfo} />
-    </>
+    </Fragment>
   );
 }

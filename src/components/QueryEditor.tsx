@@ -68,7 +68,7 @@ interface QueryEditorProps {
 // ──────────────────────────────────────────────
 const TEMPLATE_CATEGORY_ORDER = [
   "SmartAnalytics R24",
-  "General", "KPI", "MOS", "Signal", "Data",
+  "General", "Forcing", "KPI", "MOS", "Signal", "Data",
   "LQ Voice", "LQ Stats", "Codec", "SRVCC", "Events", "Cell ID",
   "Data Tests", "Browsing", "Multimedia", "5G",
 ] as const;
@@ -1952,6 +1952,92 @@ WHERE nr.[DmnIdTopN_SS_RSRP] = 1
   AND fl.CollectionName LIKE '%%'
 GROUP BY nr.AbsFreqSSB, fl.CollectionName, fl.ASideLocation
 ORDER BY fl.ASideLocation, nr.AbsFreqSSB`,
+  },
+  {
+    label: "Forcing / Job / Campaign ανά collection, location & κινητό",
+    category: "Forcing",
+    sql: `WITH FileJob AS (
+    -- Job name από το DmnFile (DmnFile.JobName), όχι από CallSession/DataSession:
+    -- δίνει το πραγματικό job (π.χ. 'Victus_SHIP_voice') αντί για το call-level label.
+    -- Το '' φιλτράρεται ώστε να μη βγαίνουν κενά «, Job» στο STRING_AGG.
+    SELECT DISTINCT
+        D.FileId,
+        NULLIF(D.JobName, '') AS JobName
+    FROM DmnFile D
+    WHERE NULLIF(D.JobName, '') IS NOT NULL
+),
+FileForcing AS (
+    -- Technology forcing ανά αρχείο από το ForcingInfo (μέσω του SessionsBridge).
+    -- Όλα τα Tech*Active = 0 → 'NO' (χωρίς forcing), αλλιώς οι ενεργές τεχνολογίες.
+    -- ΠΡΟΣΟΧΗ: η τιμή «ενεργό» δεν είναι πάντα 1 — σε άλλες βάσεις είναι 2
+    -- (π.χ. BSNAXOS_VICTUS_VOD: gsm=2, lte=2). Γι' αυτό ελέγχουμε <> 0.
+    SELECT DISTINCT
+        S.FileId,
+        CASE
+            WHEN ISNULL(FI.TechGSMActive,0) = 0
+             AND ISNULL(FI.TechUMTSActive,0) = 0
+             AND ISNULL(FI.TechLTEActive,0) = 0
+             AND ISNULL(FI.TechNR5GActive,0) = 0
+             AND ISNULL(FI.TechNR5GNSAActive,0) = 0
+             AND ISNULL(FI.TechNR5GSAActive,0) = 0 THEN 'NO'
+            ELSE REPLACE(STUFF(
+                CASE WHEN ISNULL(FI.TechGSMActive,0)  <> 0 THEN ', GSM / EDGE' ELSE '' END +
+                CASE WHEN ISNULL(FI.TechUMTSActive,0) <> 0 THEN ', UMTS'       ELSE '' END +
+                CASE WHEN ISNULL(FI.TechLTEActive,0)  <> 0 THEN ', LTE'        ELSE '' END +
+                CASE WHEN ISNULL(FI.TechNR5GActive,0) <> 0 THEN ', 5G NR'
+                     WHEN ISNULL(FI.TechNR5GNSAActive,0) <> 0 AND ISNULL(FI.TechNR5GSAActive,0) <> 0 THEN ', 5G NR NSA + SA'
+                     WHEN ISNULL(FI.TechNR5GNSAActive,0) <> 0 THEN ', 5G NR NSA'
+                     WHEN ISNULL(FI.TechNR5GSAActive,0) <> 0 THEN ', 5G NR SA'
+                     ELSE '' END,
+                1, 2, ''), ', ', ' + ')
+        END AS Forcing
+    FROM Sessions S
+    JOIN ForcingInfoSessionsBridge B ON B.SessionId = S.SessionId
+    JOIN ForcingInfo FI ON FI.ForcingId = B.ForcingId
+),
+DeviceForcing AS (
+    SELECT CollectionName, ASideLocation, ASideDevice,
+           STRING_AGG(Forcing, ' | ') AS Forcing
+    FROM (
+        SELECT DISTINCT FL.CollectionName, FL.ASideLocation, FL.ASideDevice, FF.Forcing
+        FROM FileList FL
+        JOIN FileForcing FF ON FF.FileId = FL.FileId
+        WHERE FL.ASideLocation IS NOT NULL
+    ) d
+    GROUP BY CollectionName, ASideLocation, ASideDevice
+),
+DeviceJob AS (
+    SELECT CollectionName, ASideLocation, ASideDevice,
+           STRING_AGG(JobName, ', ') AS JobName
+    FROM (
+        SELECT DISTINCT FL.CollectionName, FL.ASideLocation, FL.ASideDevice, FJ.JobName
+        FROM FileList FL
+        JOIN FileJob FJ ON FJ.FileId = FL.FileId
+        WHERE FL.ASideLocation IS NOT NULL
+    ) d
+    GROUP BY CollectionName, ASideLocation, ASideDevice
+)
+SELECT
+    FL.CollectionName,
+    FL.ASideLocation,
+    FL.ASideDevice                                  AS Device,
+    ISNULL(MAX(DF.Forcing), 'NO')                   AS Forcing,
+    MAX(DJ.JobName)                                 AS JobName,
+    MAX(ISNULL(FL.CampaignName, FL.CollectionName)) AS CampaignName,
+    COUNT(DISTINCT FL.FileId)                       AS Files
+FROM FileList FL
+LEFT JOIN DeviceForcing DF
+       ON DF.CollectionName = FL.CollectionName
+      AND DF.ASideLocation  = FL.ASideLocation
+      AND DF.ASideDevice    = FL.ASideDevice
+LEFT JOIN DeviceJob DJ
+       ON DJ.CollectionName = FL.CollectionName
+      AND DJ.ASideLocation  = FL.ASideLocation
+      AND DJ.ASideDevice    = FL.ASideDevice
+WHERE FL.ASideLocation IS NOT NULL
+  AND FL.CollectionName LIKE '%%'
+GROUP BY FL.CollectionName, FL.ASideLocation, FL.ASideDevice
+ORDER BY FL.CollectionName, FL.ASideLocation, FL.ASideDevice`,
   },
 ];
 
