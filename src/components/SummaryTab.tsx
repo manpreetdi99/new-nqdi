@@ -843,9 +843,9 @@ function KpiTable<T>({
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-sm" style={{ minWidth }}>
         <thead>
-          <tr className="border-b-2 border-border bg-muted">
+          <tr className="border-b border-border bg-muted">
             <th
-              className={`sticky left-0 z-10 ${compact ? "min-w-[11rem]" : "min-w-[15rem]"} bg-muted ${headPad} text-left text-[11px] font-bold uppercase tracking-wider text-foreground/80`}
+              className={`sticky left-0 z-10 ${compact ? "min-w-[11rem]" : "min-w-[15rem]"} bg-muted ${headPad} text-left text-[11px] font-semibold text-foreground/80`}
             >
               {cornerLabel ?? "KPI"}
             </th>
@@ -853,11 +853,11 @@ function KpiTable<T>({
               <th key={operator.key} className={`${headPad} text-right font-semibold`}>
                 <span className="flex items-center justify-end gap-1.5">
                   <OperatorSwatch color={operator.color} />
-                  <span className="text-xs font-bold tracking-wide text-foreground">{operator.label}</span>
+                  <span className="text-xs font-semibold tracking-wide text-foreground">{operator.label}</span>
                 </span>
               </th>
             ))}
-            <th className={`border-l-2 border-border/60 ${headPad} text-right text-[11px] font-bold uppercase tracking-wider text-foreground/80`}>
+            <th className={`border-l border-border ${headPad} text-right text-[11px] font-semibold text-foreground/80`}>
               Total
             </th>
           </tr>
@@ -907,7 +907,11 @@ function KpiTable<T>({
                   const isBest = bestValue != null && value === bestValue;
 
                   return (
-                    <td key={operator.key} className={`${cellPad} align-middle`}>
+                    <td
+                      key={operator.key}
+                      className={`${cellPad} align-middle ${isBest ? "bg-primary/[0.07]" : ""}`}
+                      title={isBest ? "Η καλύτερη τιμή της γραμμής" : undefined}
+                    >
                       {cell.kind === "mix" ? (
                         <OutcomeMixBar stats={(cell as Extract<Cell, { kind: "mix" }>).stats} />
                       ) : cell.kind === "codecMix" ? (
@@ -915,32 +919,39 @@ function KpiTable<T>({
                       ) : cell.kind === "technologyMix" ? (
                         <TechnologyMixBar mix={(cell as Extract<Cell, { kind: "technologyMix" }>).mix} />
                       ) : (
-                        <div className={`flex items-center justify-end ${compact ? "gap-1" : "gap-2.5"}`}>
-                          <span
-                            className={`${compact ? "w-6" : "w-7"} shrink-0 text-right text-[9px] uppercase tracking-wider text-muted-foreground`}
-                            title={isBest ? "Best value in this row" : undefined}
-                          >
-                            {isBest ? "best" : ""}
-                          </span>
+                        <div className={`flex items-center justify-end ${compact ? "gap-2" : "gap-3"}`}>
+                          {/* Μόνο τα ποσοστά παίρνουν μπάρα· οι αριθμοί στοιχίζονται δεξιά, οπότε
+                              δεν χρειάζεται κενή θέση για μπάρα στα υπόλοιπα κελιά. */}
+                          {cell.kind === "rate" && (
+                            <span className={`${compact ? "w-8" : "w-14"} shrink-0`}>
+                              <RateMeter value={cell.value} higherIsBetter={cell.higherIsBetter} />
+                            </span>
+                          )}
 
-                          {/* Σταθερή θέση για τη ράβδο ώστε να ευθυγραμμίζονται οι αριθμοί — μόνο τα ποσοστά παίρνουν μπάρα.
-                              Compact: στενότερη ράβδος (βλ. minWidth πιο πάνω) ώστε να χωράει σε μισό πλάτος. */}
-                          <span className={`${compact ? "w-8" : "w-14"} shrink-0`}>
-                            {cell.kind === "rate" && <RateMeter value={cell.value} higherIsBetter={cell.higherIsBetter} />}
-                          </span>
-
-                          <span className={`${compact ? "w-14" : "w-[4.75rem]"} text-right`}>
+                          <span className={`${compact ? "min-w-[3.5rem]" : "min-w-[4.75rem]"} whitespace-nowrap text-right`}>
                             <span
                               className={`block font-mono tabular-nums ${
-                                row.emphasis ? "text-sm font-bold text-foreground" : "text-[13px] font-medium text-foreground/90"
-                              } ${value === 0 && (cell.kind === "count" || cell.kind === "countRatio") ? "text-muted-foreground/40" : ""}`}
+                                row.emphasis ? "text-sm font-semibold" : "text-[13px] font-normal"
+                              } ${
+                                value === 0 && (cell.kind === "count" || cell.kind === "countRatio")
+                                  ? "text-muted-foreground/40"
+                                  : isBest
+                                    ? "text-primary"
+                                    : row.emphasis
+                                      ? "text-foreground"
+                                      : "text-foreground/90"
+                              }`}
                             >
                               {cellText(cell)}
                             </span>
                             {cell.kind === "value" &&
                               ((cell.samples != null && cell.samples > 0) ||
                                 (cell.range && (cell.range.min != null || cell.range.max != null))) && (
-                                <span className="block text-[10px] leading-tight text-muted-foreground">
+                                <span className="flex items-center justify-end gap-1.5 text-[10px] leading-tight text-muted-foreground">
+                                  {isBest && (
+                                    <span className="rounded bg-primary/15 px-1 text-[9px] font-semibold uppercase tracking-wide text-primary">best</span>
+                                  )}
+                                  <span>
                                   {cell.samples != null && cell.samples > 0 && <>n={formatCount(cell.samples)}</>}
                                   {cell.range && (cell.range.min != null || cell.range.max != null) && (
                                     <>
@@ -948,15 +959,24 @@ function KpiTable<T>({
                                       {formatNumber(cell.range.min, cell.decimals)}–{formatNumber(cell.range.max, cell.decimals)}
                                     </>
                                   )}
+                                  </span>
                                 </span>
                               )}
-                            {cell.kind === "rate" && cell.count != null && (
-                              <span
-                                className={`block font-mono tabular-nums ${
-                                  row.emphasis ? "text-sm font-bold text-foreground" : "text-[13px] font-medium text-foreground/90"
-                                } ${cell.count === 0 ? "text-muted-foreground/40" : ""}`}
-                              >
-                                sum={formatCount(cell.count)}
+                            {/* Δεύτερη, ήσυχη γραμμή: το πλήθος πίσω από το ποσοστό + η σήμανση best */}
+                            {((cell.kind === "rate" && cell.count != null) ||
+                              (isBest &&
+                                !(cell.kind === "value" &&
+                                  ((cell.samples != null && cell.samples > 0) ||
+                                    (cell.range && (cell.range.min != null || cell.range.max != null)))))) && (
+                              <span className="flex items-center justify-end gap-1.5 text-[11px] leading-tight">
+                                {isBest && (
+                                  <span className="rounded bg-primary/15 px-1 text-[9px] font-semibold uppercase tracking-wide text-primary">best</span>
+                                )}
+                                {cell.kind === "rate" && cell.count != null && (
+                                  <span className={`font-mono tabular-nums ${cell.count === 0 ? "text-muted-foreground/40" : "text-muted-foreground"}`}>
+                                    sum={formatCount(cell.count)}
+                                  </span>
+                                )}
                               </span>
                             )}
                             {(cell.kind === "rate" || cell.kind === "count") && cell.alt && !hideInclSr && (
@@ -974,7 +994,7 @@ function KpiTable<T>({
                   );
                 })}
 
-                <td className={`border-l border-border/60 ${compact ? "px-3 py-1" : "px-4 py-1.5"} text-right align-middle`}>
+                <td className={`border-l border-border ${compact ? "px-3 py-1" : "px-4 py-1.5"} text-right align-middle`}>
                   {totalCell.kind === "mix" ? (
                     <OutcomeMixBar stats={(totalCell as Extract<Cell, { kind: "mix" }>).stats} />
                   ) : totalCell.kind === "codecMix" ? (
@@ -982,7 +1002,7 @@ function KpiTable<T>({
                   ) : totalCell.kind === "technologyMix" ? (
                     <TechnologyMixBar mix={(totalCell as Extract<Cell, { kind: "technologyMix" }>).mix} />
                   ) : (
-                    <span className="font-mono text-xs tabular-nums text-foreground/60">{cellText(totalCell)}</span>
+                    <span className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">{cellText(totalCell)}</span>
                   )}
                 </td>
               </tr>
@@ -1009,12 +1029,12 @@ const ReportCard = ({
   footer?: ReactNode;
   children: ReactNode;
 }) => (
-  <section className="overflow-hidden rounded-xl border-2 border-border bg-card shadow-sm">
-    <header className="flex flex-wrap items-center gap-3 border-b-2 border-border bg-muted/30 px-4 py-3.5">
-      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/15">
-        <Icon className="h-5 w-5 text-primary" />
+  <section className="overflow-hidden rounded-lg border border-border bg-card">
+    <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-2.5">
+      <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10">
+        <Icon className="h-4 w-4 text-primary" />
       </span>
-      <h2 className="min-w-0 text-lg font-bold tracking-tight text-foreground">{title}</h2>
+      <h2 className="min-w-0 text-[15px] font-semibold tracking-tight text-foreground">{title}</h2>
       {subtitle && <p className="ml-auto text-[11px] text-muted-foreground">{subtitle}</p>}
     </header>
     {children}
@@ -1050,17 +1070,17 @@ const OperatorTile = ({
   const rates = ratesOf(stats, excludeSysRelease);
 
   return (
-    <div className="rounded-xl border border-border bg-card p-4">
+    <div className="rounded-lg border border-border bg-card p-4">
       <div className="flex items-center gap-2">
         <OperatorSwatch color={operator.color} />
         <span className="text-xs font-semibold tracking-wide text-foreground">{operator.label}</span>
-        <span className="ml-auto text-xs font-bold uppercase tracking-wider text-white">
+        <span className="ml-auto text-[11px] text-muted-foreground">
           GSM+FREE call success rate{excludeSysRelease && " (excl. SR)"}
         </span>
       </div>
 
       <div className="mt-3 flex items-end justify-between gap-3">
-        <span className="text-3xl font-semibold leading-none text-foreground">{formatPercent(rates.csr, 1)}</span>
+        <span className="text-3xl font-semibold leading-none tracking-tight tabular-nums text-foreground">{formatPercent(rates.csr, 1)}</span>
         <span className="pb-0.5 text-[11px] text-muted-foreground">{formatCount(rates.attempts)} attempts</span>
       </div>
 
@@ -1450,16 +1470,15 @@ const SummaryTab = ({
   return (
     <div className="space-y-4">
       {/* ── Κεφαλίδα αναφοράς ── */}
-      <section className="rounded-xl border border-border bg-card">
-        <div className="flex flex-wrap items-start gap-6 rounded-t-xl bg-gradient-to-r from-primary/[0.07] via-accent/[0.04] to-transparent px-5 py-5">
+      <section className="rounded-lg border border-border bg-card">
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-4 px-5 py-4">
           <div className="min-w-[260px] flex-1">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">A-Level Analysis</div>
-            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-foreground">Statistics Tables</h1>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Παράγεται live από την τρέχουσα επιλογή database / collections / φίλτρων.
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">Statistics Tables</h1>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              A-Level KPIs · παράγονται live από την τρέχουσα επιλογή database / collections / φίλτρων.
             </p>
 
-            <div className="mt-4 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               <MetaChip label="Week" value={formatReportWeeks(period)} />
               <MetaChip label="Period" value={`${formatDate(period.from)} – ${formatDate(period.to)}`} />
               {/* Ρητή πρόοδος όσο οι 10 πηγές γυρίζουν μία-μία — αλλιώς η σταδιακή εμφάνιση
@@ -1504,14 +1523,14 @@ const SummaryTab = ({
           </div>
 
           {/* Κέντρο: dropdown επιλογής database + collections, δίπλα-δίπλα στο κέντρο του banner. */}
-          <div className="flex min-w-[320px] flex-1 flex-row flex-wrap items-center justify-center gap-4 text-center">
+          <div className="flex min-w-[320px] flex-row flex-wrap items-start gap-3 text-left">
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Database</div>
+              <div className="text-[11px] font-medium text-muted-foreground">Database</div>
               {onDatabaseChange ? (
                 <select
                   value={database || ""}
                   onChange={(event) => onDatabaseChange(event.target.value)}
-                  className="mt-1 w-72 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="mt-1 h-9 w-64 rounded-md border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                 >
                   <option value="">Select database</option>
                   {databases.map((db) => (
@@ -1528,7 +1547,7 @@ const SummaryTab = ({
             </div>
 
             <div className="relative">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Collections</div>
+              <div className="text-[11px] font-medium text-muted-foreground">Collections</div>
               {onToggleCollection ? (
                 <>
                   <div
@@ -1541,7 +1560,7 @@ const SummaryTab = ({
                         setCollectionsMenuOpen((open) => !open);
                       }
                     }}
-                    className="mt-1 flex w-72 cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    className="mt-1 flex h-9 w-64 cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-sm text-foreground transition-colors duration-150 hover:border-muted-foreground/40 focus:outline-none focus:ring-2 focus:ring-primary/40"
                   >
                     <span className="truncate">
                       {collections.length === 0
@@ -1557,11 +1576,12 @@ const SummaryTab = ({
                       το flagged (κόκκινο) χρώμα δεν ήταν ποτέ ορατό όταν ήταν ένα μόνο
                       επιλεγμένο (το κουμπί πάνω δείχνει το όνομα πάντα σε text-foreground). */}
                   {collections.length > 0 && (
-                    <div className="mt-1 flex max-w-[18rem] flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+                    <div className="mt-1.5 flex max-w-[16rem] flex-col gap-0.5">
                       {collections.map((name) => (
                         <span
                           key={name}
-                          className={`text-[11px] ${flaggedCollections.has(name) ? "font-semibold text-red-500" : "text-muted-foreground"}`}
+                          title={name}
+                          className={`truncate text-[11px] ${flaggedCollections.has(name) ? "font-semibold text-red-500" : "text-muted-foreground"}`}
                         >
                           {name}
                         </span>
@@ -1572,7 +1592,7 @@ const SummaryTab = ({
                   {collectionsMenuOpen && (
                     <>
                       <div className="fixed inset-0 z-20" onClick={() => setCollectionsMenuOpen(false)} />
-                      <div className="absolute left-1/2 top-full z-30 mt-1.5 w-96 -translate-x-1/2 rounded-lg border border-border bg-popover p-3 text-left shadow-lg">
+                      <div className="absolute left-0 top-[3.75rem] z-30 w-96 origin-top-left rounded-lg border border-border bg-popover p-3 text-left shadow-lg animate-in fade-in-0 zoom-in-95 duration-150">
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="text-xs uppercase tracking-wider text-muted-foreground">
                             {collections.length}/{collectionNames.length} selected
@@ -1645,16 +1665,16 @@ const SummaryTab = ({
           </div>
 
           {/* Hero: το ένα νούμερο που οδηγεί την αναφορά. */}
-          <div className="min-w-[180px] text-right">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+          <div className="ml-auto min-w-[180px] text-right">
+            <div className="text-[11px] font-medium text-muted-foreground">
               Overall call success rate{excludeSysRelease && " (excl. SR)"}
             </div>
             {loading.voice ? (
               // Χωρίς αυτό, το hero θα έδειχνε ένα σίγουρο "0.0%" πριν καν έρθουν οι κλήσεις.
-              <Skeleton className="mt-1 ml-auto h-12 w-40" />
+              <Skeleton className="mt-1 ml-auto h-9 w-32" />
             ) : (
               <div
-                className="mt-1 text-5xl font-semibold leading-none tracking-tight text-foreground"
+                className="mt-1 text-4xl font-semibold leading-none tracking-tight tabular-nums text-foreground"
                 style={
                   excludeSysRelease && onlyValidCalls
                     ? { color: heroCsrColor(ratesOf(overallStats, excludeSysRelease).csr) }
@@ -1679,8 +1699,8 @@ const SummaryTab = ({
         </div>
 
         {/* Legend + controls: μία σειρά πάνω απ' όλα όσα ορίζει. */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-b-xl border-t border-border px-5 py-2.5">
-          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Operators</span>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-b-lg border-t border-border px-5 py-2">
+          <span className="text-[11px] font-medium text-muted-foreground">Operators</span>
           {operators.length === 0 && <span className="text-xs text-muted-foreground">—</span>}
           {operators.map((operator) => (
             <span key={operator.key} className="flex items-center gap-1.5 text-xs text-foreground">
@@ -1701,10 +1721,10 @@ const SummaryTab = ({
                   type="button"
                   onClick={() => setCompact(value)}
                   aria-pressed={compact === value}
-                  className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+                  className={`press h-6 rounded px-2.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     compact === value
-                      ? "bg-primary/15 font-semibold text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                      ? "bg-primary/15 font-semibold text-primary"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
                   {value ? "Compact" : "Full"}
