@@ -12,6 +12,7 @@ import StatsCards from "@/components/StatsCards";
 import CallDetail from "@/components/CallDetail";
 import DataSessionDetail from "@/components/DataSessionDetail";
 import DataSessionsList from "@/components/DataSessionsList";
+import { StatusCountsTable } from "@/components/StatusCountsTable";
 import CallsMap from "@/components/CallsMap";
 import AntennasMap from "@/components/AntennasMap";
 import QueryMap from "@/components/QueryMap";
@@ -148,18 +149,21 @@ const matchesStatusFilter = (status: string | null | undefined, filter: StatusFi
   return isSystemReleaseStatus(status);
 };
 
+/** Κενό κελί του πίνακα "All Calls": αχνή παύλα αντί για "N/A" σε κάθε γραμμή. */
+const Empty = () => <span className="text-muted-foreground/40">—</span>;
+
 const getAllCallsRowClass = (row: AllCallsRow): string => {
   const normalized = (row.status || "").toLowerCase();
   if (isSystemReleaseStatus(row.status)) {
-    return "bg-violet-500/25 hover:bg-violet-500/35 border-violet-500/40";
+    return "bg-violet-500/[0.09] hover:bg-violet-500/[0.16]";
   }
   if (row.isValid === 0) {
-    return "bg-red-500/25 hover:bg-red-500/35 border-red-500/40";
+    return "bg-red-500/[0.10] hover:bg-red-500/[0.17]";
   }
   if (normalized.includes("drop") || normalized.includes("fail")) {
-    return "bg-orange-500/25 hover:bg-orange-500/35 border-orange-500/40";
+    return "bg-orange-500/[0.08] hover:bg-orange-500/[0.15]";
   }
-  return "hover:bg-muted/20";
+  return "hover:bg-muted/40";
 };
 
 const getAllCallsStatusStyle = (row: AllCallsRow): { label: string; className: string } => {
@@ -235,7 +239,73 @@ const formatLocationSelectionLabel = (selectedCount: number, totalCount: number)
   return `${selectedCount} selected`;
 };
 
-const formatCallStartTime = (dateStr: string | null | undefined): string => {
+// Location, SessionId, Technology, Call Mode, Call Type, Call Dir, Status, Comment,
+// Setup Time, Avg MOS, Call Start Time, Call Duration, CollectionName.
+// Το CollectionName (null) παίρνει ό,τι περισσεύει και σπάει σε γραμμές: στο MTWS φτάνει τους
+// ~65–75 χαρακτήρες. Για να του μείνει χώρος: Comment στενό (έως 30 χαρακτήρες σε 2 γραμμές,
+// αλλιώς "…"), ώρα σε μορφή "dd/mm hh:mm:ss", επικεφαλίδα "Tech" αντί για "Technology".
+// Οι κλήσεις έρχονται ομαδοποιημένες ανά collection, οπότε μένει και η γραμμή-επικεφαλίδα κάθε ομάδας.
+const ALL_CALLS_COLUMN_WIDTHS: (number | null)[] = [126, 108, 68, 62, 48, 44, 110, 143, 54, 48, 106, 78, null];
+const ALL_CALLS_COLUMN_COUNT = ALL_CALLS_COLUMN_WIDTHS.length;
+const ALL_CALLS_COLLECTION_MIN_WIDTH = 200;
+const ALL_CALLS_MIN_WIDTH =
+  ALL_CALLS_COLUMN_WIDTHS.reduce<number>((sum, w) => sum + (w ?? ALL_CALLS_COLLECTION_MIN_WIDTH), 0);
+
+/**
+ * Κοινό πρόθεμα / κατάληξη των ονομάτων collection, σε όρια "_" (π.χ. "MTWS_" … "_MOTORWAYS_2026H2").
+ * Η λίστα των φίλτρων τα γράφει μία φορά από πάνω και κάθε γραμμή δείχνει μόνο ό,τι διαφέρει —
+ * έτσι τα 18 collections του MTWS χωράνε χωρίς scroll. Το πλήρες όνομα μένει στο title.
+ */
+const collectionAffixes = (names: string[]): { prefix: string; suffix: string } => {
+  if (names.length < 2) return { prefix: "", suffix: "" };
+  let prefix = names[0];
+  let suffix = names[0];
+  for (const name of names.slice(1)) {
+    while (prefix && !name.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    while (suffix && !name.endsWith(suffix)) suffix = suffix.slice(1);
+  }
+  prefix = prefix.includes("_") ? prefix.slice(0, prefix.lastIndexOf("_") + 1) : "";
+  suffix = suffix.includes("_") ? suffix.slice(suffix.indexOf("_")) : "";
+  const shortest = Math.min(...names.map((name) => name.length));
+  if (prefix.length + suffix.length >= shortest) return { prefix: "", suffix: "" };
+  return { prefix, suffix };
+};
+
+/** "A_B_C" → A_<wbr>B_<wbr>C: το όνομα collection σπάει και μετά από "_" (π.χ. "KIMINA_MOTORWAYS_2026H2"). */
+const withUnderscoreBreaks = (text: string) =>
+  text.split("_").map((part, index, parts) => (
+    <Fragment key={index}>
+      {part}
+      {index < parts.length - 1 && (
+        <>
+          _<wbr />
+        </>
+      )}
+    </Fragment>
+  ));
+
+/** Τα σχόλια δεν ξεπερνούν σχεδόν ποτέ τους 30 χαρακτήρες· αν ναι, η αρχή + "…" (ολόκληρο στο title). */
+const ALL_CALLS_COMMENT_MAX = 30;
+const clipComment = (comment: string): string =>
+  comment.length > ALL_CALLS_COMMENT_MAX ? `${comment.slice(0, ALL_CALLS_COMMENT_MAX).trimEnd()}…` : comment;
+
+/** "dd/mm hh:mm:ss" για τη στήλη Call Start Time — το έτος μένει στο title (formatCallStartTime). */
+const formatCallStartShort = (dateStr: string | null | undefined): string | null => {
+  if (!dateStr) return null;
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+/** Setup Time / Avg MOS με σταθερά 2 δεκαδικά (το API δίνει 4.5 δίπλα σε 4.66) — αλλιώς ό,τι ήρθε. */
+const fmtFixed2 = (value: string | number | null | undefined): string | null => {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(2) : String(value);
+};
+
+const formatCallStartTime =(dateStr: string | null | undefined): string => {
   if (!dateStr) return "N/A";
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
@@ -252,6 +322,7 @@ const formatCallStartTime = (dateStr: string | null | undefined): string => {
 // μετατροπη του ονόματος του αρχείου σε ημερομηνία και ώρα για να βγαζει την γραμμη end of file οταν αλλάζει το αρχείο
 type AllCallsListItem =
   | { kind: "eof"; key: string }
+  | { kind: "collection"; key: string; name: string; count: number }
   | { kind: "row"; row: AllCallsRow; rowId: string };
 
 const ALL_CALLS_DESKTOP_QUERY = "(min-width: 640px)";
@@ -1101,10 +1172,26 @@ const Index = () => {
   const allCallsItems = useMemo<AllCallsListItem[]>(() => {
     const showEndOfFile = statusFilters.length === 0 && sessionValidFilter !== "0";
     const items: AllCallsListItem[] = [];
+    // Πόσες συνεχόμενες γραμμές έχει κάθε ομάδα collection (για την επικεφαλίδα της).
+    const runLength = new Map<number, number>();
+    let runStart = 0;
+    filteredAllCallsRows.forEach((row, idx) => {
+      if (idx > 0 && (row.CollectionName ?? "") !== (filteredAllCallsRows[idx - 1].CollectionName ?? "")) runStart = idx;
+      runLength.set(runStart, (runLength.get(runStart) ?? 0) + 1);
+    });
     let prevFileTime: string | null = null;
     filteredAllCallsRows.forEach((row, idx) => {
       const currentFileTime = getFileDateTime(row.ASideFileName);
-      if (showEndOfFile && idx > 0 && prevFileTime !== null && currentFileTime !== null && prevFileTime !== currentFileTime) {
+      const newCollection = idx === 0 || (row.CollectionName ?? "") !== (filteredAllCallsRows[idx - 1].CollectionName ?? "");
+      if (newCollection) {
+        // Η επικεφαλίδα της ομάδας σημαίνει ήδη αλλαγή αρχείου — χωρίς επιπλέον "End of File".
+        items.push({
+          kind: "collection",
+          key: `collection-${row.SessionId}-${idx}`,
+          name: row.CollectionName ?? "No collection",
+          count: runLength.get(idx) ?? 0,
+        });
+      } else if (showEndOfFile && idx > 0 && prevFileTime !== null && currentFileTime !== null && prevFileTime !== currentFileTime) {
         items.push({ kind: "eof", key: `eof-${row.SessionId}-${idx}` });
       }
       items.push({ kind: "row", row, rowId: `call-row-${row.SessionId}-${idx}` });
@@ -1124,6 +1211,35 @@ const Index = () => {
   }, []);
 
   const allCallsListRef = useRef<HTMLDivElement>(null);
+
+  // Τα φίλτρα της λίστας είναι sticky (top-24): στην κορυφή της σελίδας ξεκινάνε πιο χαμηλά,
+  // οπότε ένα σταθερό calc(100vh - …) τα έκοβε στο κάτω μέρος της οθόνης. Το ύψος μετριέται
+  // από τη θέση τους, ώστε να χωράνε πάντα — και η λίστα των collections παίρνει ό,τι περισσεύει.
+  const listFiltersAsideRef = useRef<HTMLElement>(null);
+  const [listFiltersMaxHeight, setListFiltersMaxHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const el = listFiltersAsideRef.current;
+      if (!el) return;
+      const top = Math.max(el.getBoundingClientRect().top, 96);
+      const next = Math.max(360, Math.round(window.innerHeight - top - 12));
+      setListFiltersMaxHeight((prev) => (prev === next ? prev : next));
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [activeTab, callsSubTab, listFiltersCollapsed]);
+  const collectionNameAffixes = useMemo(() => collectionAffixes(collectionNames), [collectionNames]);
   const [allCallsScrollMargin, setAllCallsScrollMargin] = useState(0);
   useLayoutEffect(() => {
     const measure = () => {
@@ -1138,9 +1254,9 @@ const Index = () => {
   const allCallsVirtualizer = useWindowVirtualizer({
     count: allCallsItems.length,
     estimateSize: (index) => {
-      const isEof = allCallsItems[index]?.kind === "eof";
-      if (isDesktopList) return isEof ? 82 : 37;
-      return isEof ? 56 : 190;
+      const kind = allCallsItems[index]?.kind;
+      if (isDesktopList) return kind === "eof" ? 30 : kind === "collection" ? 34 : 33;
+      return kind === "eof" ? 56 : kind === "collection" ? 40 : 190;
     },
     overscan: 15,
     scrollMargin: allCallsScrollMargin,
@@ -1805,6 +1921,7 @@ const Index = () => {
                 initial={false}
                 animate={{ width: listFiltersCollapsed ? 40 : 280 }}
                 transition={{ type: "spring", stiffness: 320, damping: 32 }}
+                ref={listFiltersAsideRef}
                 className="hidden shrink-0 overflow-hidden lg:sticky lg:top-24 lg:block"
               >
               {listFiltersCollapsed ? (
@@ -1817,8 +1934,8 @@ const Index = () => {
                   <SlidersHorizontal className="h-4 w-4" />
                 </button>
               ) : (
-              <div className="w-[280px] space-y-2">
-                <div className="bg-card border border-border rounded-lg p-2">
+              <div className="flex w-[280px] flex-col gap-2" style={{ maxHeight: listFiltersMaxHeight ?? "calc(100vh - 7rem)" }}>
+                <div className="flex min-h-0 flex-1 flex-col bg-card border border-border rounded-lg p-2">
                   <div className="mb-1.5 flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                       Filters
@@ -1842,7 +1959,7 @@ const Index = () => {
                     </div>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2">
                     <div>
                       <label className="text-[11px] font-medium text-muted-foreground">Database</label>
                       <select
@@ -1859,7 +1976,8 @@ const Index = () => {
                       </select>
                     </div>
 
-                    <div>
+                    {/* Η λίστα των collections απλώνεται σε όλο το ύψος που περισσεύει (min 8rem) */}
+                    <div className="flex min-h-[8rem] flex-1 flex-col">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-[11px] font-medium text-muted-foreground">Collections</label>
                         <span className="text-[10px] text-muted-foreground">
@@ -1886,7 +2004,7 @@ const Index = () => {
                         </button>
                       </div>
 
-                      <div className="w-full bg-muted/30 border border-border rounded-md p-1.5 text-sm h-20 overflow-y-auto space-y-0.5">
+                      <div className="min-h-0 w-full flex-1 overflow-y-auto rounded-md border border-border bg-muted/30 p-1.5 text-sm space-y-px">
                         {!selectedDatabase && (
                           <p className="text-[11px] text-muted-foreground">Select database first.</p>
                         )}
@@ -1896,15 +2014,22 @@ const Index = () => {
                         {selectedDatabase && !collectionsLoading && collectionNames.length === 0 && (
                           <p className="text-[11px] text-muted-foreground">No collections found.</p>
                         )}
+                        {selectedDatabase && !collectionsLoading && (collectionNameAffixes.prefix || collectionNameAffixes.suffix) && (
+                          <p className="px-1 pb-0.5 text-[10px] text-muted-foreground" title="Κοινό σε όλα τα collections">
+                            {collectionNameAffixes.prefix}<span className="text-muted-foreground/60">…</span>{collectionNameAffixes.suffix}
+                          </p>
+                        )}
                         {selectedDatabase && !collectionsLoading && collectionNames.map((name) => (
-                          <label key={name} className="flex items-center gap-2 text-xs text-foreground cursor-pointer hover:bg-muted/50 px-1 py-0.5 rounded-sm">
+                          <label key={name} title={name} className="flex items-start gap-2 text-[11px] leading-tight text-foreground cursor-pointer hover:bg-muted/50 px-1 py-px rounded-sm">
                             <input
                               type="checkbox"
                               checked={selectedCallsCollections.includes(name)}
                               onChange={() => toggleCollection(name)}
-                              className="h-3 w-3 rounded-sm border-primary text-primary focus:ring-primary"
+                              className="mt-px h-3 w-3 shrink-0 rounded-sm border-primary text-primary focus:ring-primary"
                             />
-                            <span className="truncate">{name}</span>
+                            <span className="min-w-0 break-words">
+                              {name.slice(collectionNameAffixes.prefix.length, name.length - collectionNameAffixes.suffix.length)}
+                            </span>
                           </label>
                         ))}
                       </div>
@@ -1937,7 +2062,7 @@ const Index = () => {
                         </button>
                       </div>
 
-                      <div className="mt-1 max-h-24 overflow-auto rounded-md border border-border bg-muted/30 p-1.5 space-y-0.5">
+                      <div className="mt-1 max-h-20 overflow-auto rounded-md border border-border bg-muted/30 p-1.5 space-y-0.5">
                         {selectedCallsCollections.length === 0 && (
                           <p className="text-[11px] text-muted-foreground">Select collection first.</p>
                         )}
@@ -1961,6 +2086,8 @@ const Index = () => {
                       </div>
                     </div>
 
+                    {/* Session Valid και Location δίπλα-δίπλα: λιγότερο ύψος, περισσότερο για τα collections */}
+                    <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-[11px] font-medium text-muted-foreground">Session Valid</label>
@@ -1971,18 +2098,6 @@ const Index = () => {
                         <button type="button" onClick={() => setSessionValidFilter("0")} className={`text-[10px] px-2 py-0.5 rounded border ${sessionValidFilter === "0" ? "bg-primary text-primary-foreground border-primary" : "border-border bg-muted hover:bg-muted/70"}`}>Invalid</button>
                       </div>
                     </div>
-
-                    <div>
-                      <label className="text-[11px] font-medium text-muted-foreground block mb-1">Status</label>
-                      <div className="flex flex-wrap gap-1">
-                        <button type="button" onClick={() => setStatusFilters([])} className={`text-[10px] px-2 py-0.5 rounded border ${statusFilters.length === 0 ? "bg-primary text-primary-foreground border-primary" : "border-border bg-muted hover:bg-muted/70"}`}>All</button>
-                        <button type="button" onClick={() => toggleStatusFilter("completed")} className={`text-[10px] px-2 py-0.5 rounded border ${statusFilters.includes("completed") ? "bg-success/50 text-success-foreground border-success" : "border-border bg-muted hover:bg-muted/70"}`}>Completed</button>
-                        <button type="button" onClick={() => toggleStatusFilter("dropped")} className={`text-[10px] px-2 py-0.5 rounded border ${statusFilters.includes("dropped") ? "bg-destructive/50 text-destructive-foreground border-destructive" : "border-border bg-muted hover:bg-muted/70"}`}>Drop</button>
-                        <button type="button" onClick={() => toggleStatusFilter("failed")} className={`text-[10px] px-2 py-0.5 rounded border ${statusFilters.includes("failed") ? "bg-warning/50 text-warning-foreground border-warning" : "border-border bg-muted hover:bg-muted/70"}`}>Fail</button>
-                        <button type="button" onClick={() => toggleStatusFilter("system release")} className={`text-[10px] px-2 py-0.5 rounded border ${statusFilters.includes("system release") ? "bg-violet-500/50 text-violet-100 border-violet-500" : "border-border bg-muted hover:bg-muted/70"}`}>Sys Release</button>
-                      </div>
-                    </div>
-
                     {locations.length > 0 && (
                       <div>
                         <label className="text-[11px] font-medium text-muted-foreground block mb-1">Location</label>
@@ -2017,11 +2132,23 @@ const Index = () => {
                         </div>
                       </div>
                     )}
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-medium text-muted-foreground block mb-1">Status</label>
+                      <div className="flex flex-wrap gap-1">
+                        <button type="button" onClick={() => setStatusFilters([])} className={`text-[10px] px-1.5 py-0.5 rounded border ${statusFilters.length === 0 ? "bg-primary text-primary-foreground border-primary" : "border-border bg-muted hover:bg-muted/70"}`}>All</button>
+                        <button type="button" onClick={() => toggleStatusFilter("completed")} className={`text-[10px] px-1.5 py-0.5 rounded border ${statusFilters.includes("completed") ? "bg-success/50 text-success-foreground border-success" : "border-border bg-muted hover:bg-muted/70"}`}>Completed</button>
+                        <button type="button" onClick={() => toggleStatusFilter("dropped")} className={`text-[10px] px-1.5 py-0.5 rounded border ${statusFilters.includes("dropped") ? "bg-destructive/50 text-destructive-foreground border-destructive" : "border-border bg-muted hover:bg-muted/70"}`}>Drop</button>
+                        <button type="button" onClick={() => toggleStatusFilter("failed")} className={`text-[10px] px-1.5 py-0.5 rounded border ${statusFilters.includes("failed") ? "bg-warning/50 text-warning-foreground border-warning" : "border-border bg-muted hover:bg-muted/70"}`}>Fail</button>
+                        <button type="button" onClick={() => toggleStatusFilter("system release")} className={`text-[10px] px-1.5 py-0.5 rounded border ${statusFilters.includes("system release") ? "bg-violet-500/50 text-violet-100 border-violet-500" : "border-border bg-muted hover:bg-muted/70"}`}>Sys Release</button>
+                      </div>
+                    </div>
 
                     {fileGroups.length > 0 && (
                       <div>
                         <label className="text-[11px] font-medium text-muted-foreground block mb-1">File Group (±5min)</label>
-                        <div className="mt-1 max-h-32 overflow-auto rounded-md border border-border bg-muted/30 p-1.5">
+                        <div className="mt-1 max-h-20 overflow-auto rounded-md border border-border bg-muted/30 p-1.5">
                           <div className="flex flex-wrap gap-1">
                             <button
                               type="button"
@@ -2051,50 +2178,22 @@ const Index = () => {
                   </div>
                 </div>
 
-                <div className="bg-card border border-border rounded-lg p-2">
-                  <p className="text-[10px] text-muted-foreground mb-1">Active filters</p>
-                  <div className="flex flex-wrap gap-1">
-                    <Badge variant="secondary" className="text-[10px]">DB: {selectedDatabase || "-"}</Badge>
-                    <Badge variant="secondary" className="text-[10px]">Col: {selectedCallsCollections.length === 0 ? "None" : selectedCallsCollections.length}</Badge>
-                    <Badge variant="secondary" className="text-[10px]">
-                      Locations: {selectedLocations.length === 0 ? "All" : selectedLocations.length}
-                    </Badge>
-                    {locationTableFilter.length > 0 && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        Loc filter: {locationTableFilter.join(", ")}
-                      </Badge>
-                    )}
-                    {sessionValidFilter !== "all" && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        Session: {sessionValidFilter === "1" ? "Valid" : "Invalid"}
-                      </Badge>
-                    )}
-                    {statusFilters.length > 0 && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        Status: {statusFilters.join(", ")}
-                      </Badge>
-                    )}
-                    {selectedFileGroupIds.length > 0 && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        File groups: {selectedFileGroupIds.length}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
+                {/* Το "Active filters" του header δείχνει ήδη DB / Collections / Locations· τα υπόλοιπα
+                    (status, session, location) φαίνονται στα κουμπιά από πάνω. Ο χώρος πάει στα collections. */}
               </div>
               )}
               </motion.aside>
 
-              <div className="min-w-0 flex-1 space-y-4">
+              <div className="w-full min-w-0 flex-1 space-y-4">
 
-              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-                <div className="flex flex-col gap-3 border-b border-border bg-gradient-to-r from-primary/[0.07] via-transparent to-transparent px-3 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6 sm:px-4 sm:py-2">
-                  <div className="flex items-center gap-3 shrink-0">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 sm:hidden">
-                      <Phone className="h-5 w-5 text-primary" />
+              <div className="overflow-hidden rounded-lg border border-border bg-card">
+                <div className="flex flex-col gap-3 border-b border-border px-3 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-8 sm:px-4 sm:py-2.5">
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10">
+                      <Phone className="h-4 w-4 text-primary" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-semibold text-foreground">All Calls</h2>
+                      <h2 className="text-[15px] font-semibold tracking-tight text-foreground">All Calls</h2>
                       <p className="text-xs text-muted-foreground">
                         {callsLoading ? "Loading..." : `${filteredAllCallsRows.length} rows`}
                       </p>
@@ -2104,56 +2203,16 @@ const Index = () => {
                   {/* ── Location Summary inline ── */}
                   {locationSummary.length > 0 && (
                     <div className="hidden overflow-x-auto sm:block">
-                      <table className="text-[9px] border-collapse leading-none">
-                        <thead>
-                          <tr className="text-muted-foreground uppercase tracking-wider">
-                            <th className="pr-4 py-px font-semibold text-left"></th>
-                            {locationSummary.map((loc) => (
-                              <th key={loc.location} className="px-4 py-px font-semibold text-center text-foreground/70 border-l border-border/40">{loc.location}</th>
-                            ))}
-                            {locationSummary.length > 1 && (
-                              <th className="px-4 py-px font-semibold text-center text-foreground/40 border-l border-border/60">Total</th>
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className="pr-4 py-px font-semibold text-green-400 uppercase tracking-wider">Complete</td>
-                            {locationSummary.map((loc) => (
-                              <td key={loc.location} className="px-4 py-px font-mono text-center text-green-400 border-l border-border/40">{loc.complete > 0 ? loc.complete : <span className="text-muted-foreground/30">—</span>}</td>
-                            ))}
-                            {locationSummary.length > 1 && <td className="px-4 py-px font-mono text-center font-semibold text-green-400 border-l border-border/60">{locationSummaryTotals.complete > 0 ? locationSummaryTotals.complete : <span className="text-muted-foreground/30">—</span>}</td>}
-                          </tr>
-                          <tr>
-                            <td className="pr-4 py-px font-semibold text-violet-400 uppercase tracking-wider whitespace-nowrap">Sys Rel</td>
-                            {locationSummary.map((loc) => (
-                              <td key={loc.location} className="px-4 py-px font-mono text-center text-violet-400 border-l border-border/40">{loc.sysRelease > 0 ? loc.sysRelease : <span className="text-muted-foreground/30">—</span>}</td>
-                            ))}
-                            {locationSummary.length > 1 && <td className="px-4 py-px font-mono text-center font-semibold text-violet-400 border-l border-border/60">{locationSummaryTotals.sysRelease > 0 ? locationSummaryTotals.sysRelease : <span className="text-muted-foreground/30">—</span>}</td>}
-                          </tr>
-                          <tr>
-                            <td className="pr-4 py-px font-semibold text-orange-400 uppercase tracking-wider">Drop</td>
-                            {locationSummary.map((loc) => (
-                              <td key={loc.location} className="px-4 py-px font-mono text-center text-orange-400 border-l border-border/40">{loc.drop > 0 ? loc.drop : <span className="text-muted-foreground/30">—</span>}</td>
-                            ))}
-                            {locationSummary.length > 1 && <td className="px-4 py-px font-mono text-center font-semibold text-orange-400 border-l border-border/60">{locationSummaryTotals.drop > 0 ? locationSummaryTotals.drop : <span className="text-muted-foreground/30">—</span>}</td>}
-                          </tr>
-                          <tr>
-                            <td className="pr-4 py-px font-semibold text-red-400 uppercase tracking-wider">Fail</td>
-                            {locationSummary.map((loc) => (
-                              <td key={loc.location} className="px-4 py-px font-mono text-center text-red-400 border-l border-border/40">{loc.fail > 0 ? loc.fail : <span className="text-muted-foreground/30">—</span>}</td>
-                            ))}
-                            {locationSummary.length > 1 && <td className="px-4 py-px font-mono text-center font-semibold text-red-400 border-l border-border/60">{locationSummaryTotals.fail > 0 ? locationSummaryTotals.fail : <span className="text-muted-foreground/30">—</span>}</td>}
-                          </tr>
-                          <tr className="border-t border-border/60">
-                            <td className="pr-4 py-px font-semibold text-foreground uppercase tracking-wider">Total</td>
-                            {locationSummary.map((loc) => (
-                              <td key={loc.location} className="px-4 py-px font-mono text-center font-semibold text-foreground border-l border-border/40">{loc.total}</td>
-                            ))}
-                            {locationSummary.length > 1 && <td className="px-4 py-px font-mono text-center font-semibold text-foreground border-l border-border/60">{locationSummaryTotals.total}</td>}
-                          </tr>
-                        </tbody>
-                      </table>
+                      <StatusCountsTable
+                        columns={locationSummary.map((loc) => loc.location)}
+                        rows={[
+                          { key: "complete", label: "Complete", dotClassName: "bg-emerald-400", toneClassName: "text-emerald-400", bandClassName: "bg-emerald-500/[0.07]", values: locationSummary.map((loc) => loc.complete), total: locationSummaryTotals.complete },
+                          { key: "sysRelease", label: "Sys Rel", dotClassName: "bg-violet-400", toneClassName: "text-violet-400", bandClassName: "bg-violet-500/[0.08]", values: locationSummary.map((loc) => loc.sysRelease), total: locationSummaryTotals.sysRelease },
+                          { key: "drop", label: "Drop", dotClassName: "bg-orange-400", toneClassName: "text-orange-400", bandClassName: "bg-orange-500/[0.08]", values: locationSummary.map((loc) => loc.drop), total: locationSummaryTotals.drop },
+                          { key: "fail", label: "Fail", dotClassName: "bg-red-400", toneClassName: "text-red-400", bandClassName: "bg-red-500/[0.08]", values: locationSummary.map((loc) => loc.fail), total: locationSummaryTotals.fail },
+                          { key: "total", label: "Total", values: locationSummary.map((loc) => loc.total), total: locationSummaryTotals.total, isTotal: true },
+                        ]}
+                      />
                     </div>
                   )}
 
@@ -2174,7 +2233,7 @@ const Index = () => {
                   )}
                 </div>
 
-                <div className="border-b border-border bg-muted/10 px-3 py-2 sm:px-4">
+                <div className="border-b border-border px-3 py-2 sm:px-4">
                   <div className="relative max-w-sm">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                     <input
@@ -2222,6 +2281,21 @@ const Index = () => {
                             transform: `translateY(${virtualItem.start - allCallsScrollMargin}px)`,
                           };
 
+                          if (item.kind === "collection") {
+                            return (
+                              <div
+                                key={item.key}
+                                data-index={virtualItem.index}
+                                ref={allCallsVirtualizer.measureElement}
+                                style={positionStyle}
+                                className="flex items-baseline gap-2 border-y border-border bg-muted px-3 py-2"
+                              >
+                                <span className="min-w-0 break-words text-[11px] font-semibold text-foreground">{item.name}</span>
+                                <span className="shrink-0 text-[10px] text-muted-foreground">{item.count.toLocaleString("en-US")} calls</span>
+                              </div>
+                            );
+                          }
+
                           if (item.kind === "eof") {
                             return (
                               <div
@@ -2229,7 +2303,7 @@ const Index = () => {
                                 data-index={virtualItem.index}
                                 ref={allCallsVirtualizer.measureElement}
                                 style={positionStyle}
-                                className="border-y border-border bg-muted/50 px-3 py-4 text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-red-400"
+                                className="border-y border-border bg-muted/40 px-3 py-2 text-center text-[10px] font-medium uppercase tracking-[0.18em] text-red-400/90"
                               >
                                 End of File
                               </div>
@@ -2294,7 +2368,7 @@ const Index = () => {
 
                               <div className="mt-3 flex items-end justify-between gap-3 border-t border-border/50 pt-2">
                                 <div className="min-w-0">
-                                  <p className="truncate text-[10px] text-muted-foreground">{row.CollectionName ?? "No collection"}</p>
+                                  {/* Το collection φαίνεται ολόκληρο στην επικεφαλίδα της ομάδας */}
                                   {row.comment && <p className="mt-0.5 line-clamp-2 text-[11px] text-foreground/80">{row.comment}</p>}
                                 </div>
                                 <time className="shrink-0 font-mono text-[10px] text-muted-foreground">
@@ -2310,28 +2384,38 @@ const Index = () => {
 
                   {isDesktopList && (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-xs">
+                      {/* Fixed layout: με virtualization μόνο ~30 γραμμές είναι στο DOM, άρα το auto layout
+                          άλλαζε πλάτη στηλών στο scroll. Τα πλάτη ορίζονται από το colgroup. */}
+                      <table
+                        className="w-full text-xs"
+                        style={{ tableLayout: "fixed", minWidth: ALL_CALLS_MIN_WIDTH }}
+                      >
+                        <colgroup>
+                          {ALL_CALLS_COLUMN_WIDTHS.map((w, i) => (
+                            <col key={i} style={w == null ? undefined : { width: w }} />
+                          ))}
+                        </colgroup>
                         <thead>
-                          <tr className="border-b border-border bg-muted/30 text-left text-muted-foreground uppercase tracking-wider">
-                            <th className="px-2 py-2 font-semibold">Location</th>
-                            <th className="px-2 py-2 font-semibold">SessionId</th>
-                            <th className="px-2 py-2 font-semibold">Technology</th>
-                            <th className="px-2 py-2 font-semibold">Call Mode</th>
-                            <th className="px-2 py-2 font-semibold">Call Type</th>
-                            <th className="px-2 py-2 font-semibold">Call Dir</th>
-                            <th className="px-2 py-2 font-semibold">Status</th>
-                            <th className="px-2 py-2 font-semibold">Comment</th>
-                            <th className="px-2 py-2 font-semibold">Setup Time</th>
-                            <th className="px-2 py-2 font-semibold">Avg MOS</th>
-                            <th className="px-2 py-2 font-semibold">Call Start Time</th>
-                            <th className="px-2 py-2 font-semibold">Call Duration</th>
-                            <th className="px-2 py-2 font-semibold">CollectionName</th>
+                          <tr className="border-b border-border bg-muted text-left text-[11px] text-muted-foreground uppercase tracking-wide [&>th]:px-1.5 [&>th]:py-1.5 [&>th]:align-bottom [&>th]:font-medium [&>th]:leading-tight">
+                            <th>Location</th>
+                            <th>SessionId</th>
+                            <th title="Technology">Tech</th>
+                            <th>Call Mode</th>
+                            <th>Call Type</th>
+                            <th>Call Dir</th>
+                            <th>Status</th>
+                            <th>Comment</th>
+                            <th className="text-right">Setup Time</th>
+                            <th className="text-right">Avg MOS</th>
+                            <th>Call Start Time</th>
+                            <th className="text-right" title="Call Duration (s)">Call Duration</th>
+                            <th>CollectionName</th>
                           </tr>
                         </thead>
                         <tbody>
                           {!callsLoading && filteredAllCallsRows.length === 0 && (
                             <tr>
-                              <td colSpan={13} className="px-2 py-6 text-center text-muted-foreground">
+                              <td colSpan={ALL_CALLS_COLUMN_COUNT} className="px-2 py-6 text-center text-muted-foreground">
                                 {allCallsRows.length === 0
                                   ? "Select a collection to load calls."
                                   : allCallsSearch
@@ -2341,12 +2425,30 @@ const Index = () => {
                             </tr>
                           )}
                           {allCallsPaddingTop > 0 && (
-                            <tr aria-hidden="true"><td colSpan={13} style={{ height: allCallsPaddingTop, padding: 0 }} /></tr>
+                            <tr aria-hidden="true"><td colSpan={ALL_CALLS_COLUMN_COUNT} style={{ height: allCallsPaddingTop, padding: 0 }} /></tr>
                           )}
                           {/* Virtualized: μόνο οι ορατές γραμμές (+overscan) υπάρχουν στο DOM. */}
                           {allCallsVirtualizer.getVirtualItems().map((virtualItem) => {
                             const item = allCallsItems[virtualItem.index];
                             if (!item) return null;
+
+                            if (item.kind === "collection") {
+                              return (
+                                <tr
+                                  key={item.key}
+                                  data-index={virtualItem.index}
+                                  ref={allCallsVirtualizer.measureElement}
+                                  className="border-y border-border bg-muted"
+                                >
+                                  <td colSpan={ALL_CALLS_COLUMN_COUNT} className="px-2 py-2">
+                                    <div className="flex items-baseline gap-2 pl-5">
+                                      <span className="break-words text-xs font-semibold text-foreground">{item.name}</span>
+                                      <span className="shrink-0 text-[11px] text-muted-foreground">{item.count.toLocaleString("en-US")} calls</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            }
 
                             if (item.kind === "eof") {
                               return (
@@ -2354,9 +2456,9 @@ const Index = () => {
                                   key={item.key}
                                   data-index={virtualItem.index}
                                   ref={allCallsVirtualizer.measureElement}
-                                  className="bg-muted/50 border-y border-border"
+                                  className="border-y border-border bg-muted/40"
                                 >
-                                  <td colSpan={13} className="px-2 py-10 text-center text-xs font-semibold text-red-500 uppercase tracking-widest">
+                                  <td colSpan={ALL_CALLS_COLUMN_COUNT} className="px-1.5 py-1.5 text-center text-[10px] font-medium uppercase tracking-[0.18em] text-red-400/90">
                                     End of File
                                   </td>
                                 </tr>
@@ -2379,33 +2481,58 @@ const Index = () => {
                                   }
                                 }}
                               >
-                                <td className="px-2 py-2 text-foreground">
-                                  <div className="flex items-center gap-1">
+                                <td className="px-1.5 py-1.5 text-foreground">
+                                  <div className="flex min-w-0 items-center gap-1">
                                     {lastClickedRowId === rowId ? (
-                                      <ChevronRight className="h-4 w-4 text-primary" />
+                                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-primary" />
                                     ) : (
-                                      <div className="w-4 h-4" />
+                                      <div className="h-3.5 w-3.5 shrink-0" />
                                     )}
-                                    <span>{row.Location ?? "N/A"}</span>
+                                    <span className="truncate">{row.Location ?? "N/A"}</span>
                                   </div>
                                 </td>
-                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[120px]">{row.SessionId}</td>
-                                <td className="px-2 py-2 text-foreground">{row.technology ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground">{row.callMode ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground">{row.callType ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground">{row.callDir ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground">{row.status ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground">{row.comment ?? "N/A"}</td>
-                                <td className="px-2 py-2 font-mono text-foreground">{row.setupTime ?? "N/A"}</td>
-                                <td className="px-2 py-2 font-mono text-foreground">{row.Avg_mos ?? "N/A"}</td>
-                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[100px]">{formatCallStartTime(row.callStartTimeStamp)}</td>
-                                <td className="px-2 py-2 font-mono text-foreground break-words max-w-[150px]">{row.callDuration ?? "N/A"}</td>
-                                <td className="px-2 py-2 text-foreground break-words max-w-[150px]">{row.CollectionName ?? "N/A"}</td>
+                                <td className="truncate px-1.5 py-1.5 font-mono text-foreground">{row.SessionId}</td>
+                                <td className="break-words px-1.5 py-1.5 leading-snug text-foreground">{row.technology ?? <Empty />}</td>
+                                <td className="break-words px-1.5 py-1.5 leading-snug text-foreground">{row.callMode ?? <Empty />}</td>
+                                <td className="break-words px-1.5 py-1.5 leading-snug text-foreground">{row.callType ?? <Empty />}</td>
+                                <td className="break-words px-1.5 py-1.5 leading-snug text-foreground">{row.callDir ?? <Empty />}</td>
+                                <td className="px-1.5 py-1.5">
+                                  {/* Completed = απλό κείμενο· το pill μόνο εκεί που θέλει προσοχή */}
+                                  {(() => {
+                                    const statusStyle = getAllCallsStatusStyle(row);
+                                    const isPlain = statusStyle.className.includes("emerald");
+                                    // Το κείμενο είναι πάντα το status της γραμμής (όπως πριν)· το "invalid"
+                                    // (isValid = 0) μπαίνει δίπλα, δεν το αντικαθιστά.
+                                    const statusText = row.status || statusStyle.label;
+                                    // Τα System Release είναι πάντα isValid = 0 — εκεί το "invalid" δεν λέει τίποτα.
+                                    const markInvalid = row.isValid === 0 && !isSystemReleaseStatus(row.status);
+                                    return isPlain ? (
+                                      <span className="text-muted-foreground">{statusText}</span>
+                                    ) : (
+                                      <span className="inline-flex max-w-full flex-col items-start gap-0.5" title={row.isValid === 0 ? "isValid = 0" : undefined}>
+                                        <span className={`inline-flex max-w-full items-center truncate rounded-full border px-2 py-px text-[10px] font-semibold ${statusStyle.className}`}>
+                                          {statusText}
+                                        </span>
+                                        {markInvalid && <span className="pl-2 text-[10px] leading-none text-red-300/90">invalid</span>}
+                                      </span>
+                                    );
+                                  })()}
+                                </td>
+                                <td className="px-1.5 py-1.5 text-foreground" title={row.comment ?? undefined}>
+                                  {row.comment ? <div className="line-clamp-2 break-words leading-snug">{clipComment(row.comment)}</div> : <Empty />}
+                                </td>
+                                <td className="px-1.5 py-1.5 text-right font-mono tabular-nums text-foreground">{fmtFixed2(row.setupTime) ?? <Empty />}</td>
+                                <td className="px-1.5 py-1.5 text-right font-mono tabular-nums text-foreground">{fmtFixed2(row.Avg_mos) ?? <Empty />}</td>
+                                <td className="whitespace-nowrap px-1.5 py-1.5 font-mono text-[11px] tabular-nums text-muted-foreground" title={formatCallStartTime(row.callStartTimeStamp)}>{formatCallStartShort(row.callStartTimeStamp) ?? <Empty />}</td>
+                                <td className="px-1.5 py-1.5 text-right font-mono tabular-nums text-foreground">{row.callDuration ?? <Empty />}</td>
+                                <td className="px-1.5 py-1.5 text-[10px] leading-snug text-muted-foreground" title={row.CollectionName ?? undefined}>
+                                  {row.CollectionName ? <div className="break-words">{withUnderscoreBreaks(row.CollectionName)}</div> : <Empty />}
+                                </td>
                               </tr>
                             );
                           })}
                           {allCallsPaddingBottom > 0 && (
-                            <tr aria-hidden="true"><td colSpan={13} style={{ height: allCallsPaddingBottom, padding: 0 }} /></tr>
+                            <tr aria-hidden="true"><td colSpan={ALL_CALLS_COLUMN_COUNT} style={{ height: allCallsPaddingBottom, padding: 0 }} /></tr>
                           )}
                         </tbody>
                       </table>
@@ -2415,15 +2542,15 @@ const Index = () => {
               </div>
 
               {/* ── DATA CALLS LIST (distinct sessions) ── */}
-              <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                <div className="px-3 py-3.5 sm:px-4 sm:py-4 border-b border-border bg-gradient-to-r from-primary/[0.07] via-transparent to-transparent flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-10 w-10 rounded-xl border border-primary/20 bg-primary/10 flex items-center justify-center shrink-0">
-                      <Wifi className="h-5 w-5 text-primary" />
+              <div className="bg-card border border-border rounded-lg overflow-hidden">
+                <div className="px-3 py-3 sm:px-4 sm:py-2.5 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-7 w-7 rounded-md bg-primary/10 flex items-center justify-center shrink-0">
+                      <Wifi className="h-4 w-4 text-primary" />
                     </div>
                     <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold text-foreground">Data Session</h2>
+                      <h2 className="text-[15px] font-semibold tracking-tight text-foreground">Data Session</h2>
                       {!dataCallsLoading && groupedDataSessions.length > 0 && (
                         <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
                           {locationTableFilter.length > 0
@@ -2448,51 +2575,26 @@ const Index = () => {
                   {/* ── Queries count ανά location (Pass / Fail / Total) ── */}
                   {!dataCallsLoading && dataLocationSummary.length > 0 && (
                     <div className="overflow-x-auto">
-                      <table className="text-[9px] border-collapse leading-none">
-                        <thead>
-                          <tr className="text-muted-foreground uppercase tracking-wider">
-                            <th className="pr-4 py-px font-semibold text-left"></th>
-                            {dataLocationSummary.map((loc) => (
-                              <th key={loc.location} className="px-4 py-px font-semibold text-center text-foreground/70 border-l border-border/40">{loc.location}</th>
-                            ))}
-                            {dataLocationSummary.length > 1 && (
-                              <th className="px-4 py-px font-semibold text-center text-foreground/40 border-l border-border/60">Total</th>
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {([
-                            { label: "Pass", key: "pass", className: "text-green-400" },
-                            { label: "Fail", key: "fail", className: "text-red-400" },
-                            { label: "Sessions", key: "sessions", className: "text-foreground" },
-                          ] as const).map((metric) => (
-                            <tr key={metric.key} className={metric.key === "sessions" ? "border-t border-border/60" : undefined}>
-                              <td className={`pr-4 py-px font-semibold uppercase tracking-wider ${metric.className}`}>{metric.label}</td>
-                              {dataLocationSummary.map((loc) => (
-                                <td key={loc.location} className={`px-4 py-px font-mono text-center border-l border-border/40 ${metric.className}`}>
-                                  {loc[metric.key] > 0 ? loc[metric.key] : <span className="text-muted-foreground/30">—</span>}
-                                </td>
-                              ))}
-                              {dataLocationSummary.length > 1 && (
-                                <td className={`px-4 py-px font-mono text-center font-semibold border-l border-border/60 ${metric.className}`}>
-                                  {dataLocationSummaryTotals[metric.key] > 0 ? dataLocationSummaryTotals[metric.key] : <span className="text-muted-foreground/30">—</span>}
-                                </td>
-                              )}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                      <StatusCountsTable
+                        columns={dataLocationSummary.map((loc) => loc.location)}
+                        rows={[
+                          { key: "pass", label: "Pass", dotClassName: "bg-emerald-400", toneClassName: "text-emerald-400", bandClassName: "bg-emerald-500/[0.07]", values: dataLocationSummary.map((loc) => loc.pass), total: dataLocationSummaryTotals.pass },
+                          { key: "fail", label: "Fail", dotClassName: "bg-red-400", toneClassName: "text-red-400", bandClassName: "bg-red-500/[0.08]", values: dataLocationSummary.map((loc) => loc.fail), total: dataLocationSummaryTotals.fail },
+                          { key: "sessions", label: "Sessions", values: dataLocationSummary.map((loc) => loc.sessions), total: dataLocationSummaryTotals.sessions, isTotal: true },
+                        ]}
+                      />
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 items-center rounded-lg border border-border bg-background/70 p-1 shrink-0 w-full sm:w-auto">
+                  <div className="grid grid-cols-2 items-center gap-0.5 rounded-md border border-border bg-background p-0.5 shrink-0 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={() => setDataSessionsView("flat")}
-                      className={`min-h-8 rounded-md px-3 text-[11px] transition-colors ${
+                      aria-pressed={dataSessionsView === "flat"}
+                      className={`h-7 rounded px-3 text-[11px] transition-[background-color,color,transform] duration-150 active:scale-[0.97] ${
                         dataSessionsView === "flat"
-                          ? "bg-primary text-primary-foreground font-semibold shadow-sm"
-                          : "text-muted-foreground hover:bg-muted/50"
+                          ? "bg-primary/15 text-primary font-semibold"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
                       }`}
                     >
                       Sessions
@@ -2500,10 +2602,11 @@ const Index = () => {
                     <button
                       type="button"
                       onClick={() => setDataSessionsView("cycle")}
-                      className={`min-h-8 rounded-md px-3 text-[11px] transition-colors ${
+                      aria-pressed={dataSessionsView === "cycle"}
+                      className={`h-7 rounded px-3 text-[11px] transition-[background-color,color,transform] duration-150 active:scale-[0.97] ${
                         dataSessionsView === "cycle"
-                          ? "bg-primary text-primary-foreground font-semibold shadow-sm"
-                          : "text-muted-foreground hover:bg-muted/50"
+                          ? "bg-primary/15 text-primary font-semibold"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
                       }`}
                     >
                       Group by cycle

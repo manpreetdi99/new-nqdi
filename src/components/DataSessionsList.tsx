@@ -610,13 +610,20 @@ const PassFailBar = ({ pass, fail, total }: { pass: number; fail: number; total:
 
 /* ── component ─────────────────────────────────────────────────────────── */
 
+/*
+ * Πλάτη: οι στήλες με μικρούς αριθμούς (Cycle, DL/UL/RTT, YT MOS) είναι στο μέγεθος του
+ * περιεχομένου τους και το Session παίρνει ό,τι περισσεύει — εκεί ζει το CollectionName, που
+ * στο MTWS φτάνει τους ~75 χαρακτήρες και πρέπει να χωράει ολόκληρο σε 2 γραμμές (~200px
+ * στα 1600px με τα φίλτρα ανοιχτά). Πριν το Session είχε ~135px και το όνομα έπιανε 4 γραμμές.
+ */
+
 /** Ομαδοποίηση ανά location: το location ζει στο header, όχι στη γραμμή. */
 const GRID_BY_LOCATION =
-  "grid grid-cols-[1.75rem_1.75rem_minmax(9rem,1.3fr)_5rem_4rem_4.5rem_minmax(6rem,0.8fr)_4.5rem_4.5rem_4.5rem_4rem_9rem_1.75rem] gap-2 items-center";
+  "grid grid-cols-[1.75rem_1.75rem_minmax(11rem,1fr)_4.5rem_4rem_3.75rem_8.5rem_3.75rem_3.75rem_3.75rem_3.5rem_8rem_1.75rem] gap-x-1.5 gap-y-2 items-center";
 
 /** Χρονολογική προβολή: μπαίνει στήλη Location πρώτη, ακολουθούν Session ID και ώρα. */
 const GRID_BY_TIME =
-  "grid grid-cols-[1.75rem_1.75rem_minmax(7rem,1fr)_minmax(8rem,1.1fr)_5rem_4rem_4.5rem_minmax(6rem,0.8fr)_4.5rem_4.5rem_4.5rem_4rem_9rem_1.75rem] gap-2 items-center";
+  "grid grid-cols-[1.75rem_1.75rem_8rem_minmax(11rem,1fr)_4.5rem_4rem_3.75rem_8.5rem_3.75rem_3.75rem_3.75rem_3.5rem_8rem_1.75rem] gap-x-1.5 gap-y-2 items-center";
 
 /** Πόσα συνεχόμενα sessions ενός location κάνουν ένα cycle (fallback). */
 const DEFAULT_CYCLE_SIZE = 6;
@@ -1342,8 +1349,9 @@ const SessionRow = ({
       {/* Session ID + collection */}
       <div className="min-w-0">
         <span className="block text-xs font-mono text-foreground truncate">{item.sessionId}</span>
+        {/* Ολόκληρο, σε όσες γραμμές χρειαστεί — στο MTWS τα ονόματα φτάνουν τους ~75 χαρακτήρες */}
         <span
-          className="block text-[10px] text-muted-foreground truncate"
+          className="mt-0.5 block break-words text-[10px] leading-tight text-muted-foreground"
           title={[item.first?.CollectionName ?? "", v.fileName ?? ""].filter(Boolean).join(" · ")}
         >
           {item.first?.CollectionName ?? ""}
@@ -1396,8 +1404,8 @@ const SessionRow = ({
         </span>
       </span>
 
-      {/* Technology mix */}
-      <div className="flex items-center gap-1 min-w-0">
+      {/* Technology mix — αναδιπλώνεται μέσα στη στήλη του, δεν ξεχειλίζει στο DL */}
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
         {v.techMix.length === 0 ? (
           <span className="text-[10px] text-muted-foreground">N/A</span>
         ) : (
@@ -1497,7 +1505,7 @@ const SessionRow = ({
           </div>
           {!showLocation && (
             <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground min-w-0">
-              <span className="truncate">
+              <span className="min-w-0 break-words leading-tight">
                 {item.first?.CollectionName || v.fileName || "Data session"}
               </span>
             </div>
